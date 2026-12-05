@@ -21,6 +21,8 @@ jobs:
         with:
           node-version: '22'
           registry-url: 'https://registry.npmjs.org'
+      - name: Ensure npm supports trusted publishing (needs >= 11.5.1)
+        run: npm install -g npm@11 && npm --version
       - name: Show target
         run: node -e "const p=require('./package.json');console.log(p.name+'@'+p.version)"
       - name: Publish
