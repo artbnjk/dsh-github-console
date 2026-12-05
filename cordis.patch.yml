@@ -1,0 +1,16 @@
+- insert:
+    - id: github-console
+      name: '@local/dsh-github-console'
+      config:
+        baseUrl: 'https://api.github.com'
+        appName: ''
+        publishBranch: 'main'
+        topic: 'dsh-plugin'
+        marketIndexUrls: []
+        maxPushBytes: 8388608
+        proxy: ''
+        proxyPorts: [7897, 7890, 1080, 10808, 10809, 2080, 8888]
+        dnsServers: ['223.5.5.5', '119.29.29.29']
+        bypassHosts: true
+        caFile: ''
+        requestTimeoutMs: 20000

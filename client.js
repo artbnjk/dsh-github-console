@@ -1,0 +1,973 @@
+window.__ModuleLoader__.load({
+  id: '@local/dsh-github-console',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+    const { useState, useEffect, useRef, useCallback, useMemo } = React
+
+    function readBridge() {
+      return typeof window === 'undefined' ? undefined : window.__DGH_BRIDGE__
+    }
+
+    // The Host injects the bridge into the page head; if this module evaluates
+    // first, keep looking briefly instead of failing the whole panel.
+    function useBridge() {
+      const [bridge, setBridge] = useState(() => readBridge())
+      useEffect(() => {
+        if (bridge) return undefined
+        let tries = 0
+        const timer = setInterval(() => {
+          tries += 1
+          const next = readBridge()
+          if (next || tries > 20) {
+            clearInterval(timer)
+            if (next) setBridge(next)
+          }
+        }, 300)
+        return () => clearInterval(timer)
+      }, [bridge])
+      return bridge
+    }
+
+    const CODE_HINT = {
+      AUTH_MISSING: '还没有可用的 GitHub App 或 installation',
+      AUTH_EXPIRED: '凭据已失效，需要重新注册或安装 App',
+      SCOPE_DENIED: 'App 权限不足，到 GitHub 的 App 设置里补授权',
+      RATE_LIMITED: '触发 GitHub 限流，稍后再试',
+      NOT_FOUND: '仓库或文件不存在，或未授权给当前 App',
+      REF_CONFLICT: '远端文件已被修改，请重新读取后再提交',
+      INVALID: 'GitHub 拒绝了这次请求（参数或状态不合法）',
+    }
+
+    function makeApi(bridge) {
+      return async function call(route, body) {
+        const response = await fetch(`${bridge.base}/github-console/api/${route}`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${bridge.token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(body || {}),
+        })
+        const text = await response.text()
+        let data = null
+        try {
+          data = text ? JSON.parse(text) : null
+        } catch {
+          data = { error: text }
+        }
+        if (!response.ok) {
+          const code = data && data.code ? String(data.code) : ''
+          const message = data && data.error ? String(data.error) : `HTTP ${response.status}`
+          const hint = CODE_HINT[code]
+          const failure = new Error(hint ? `${hint}：${message}` : message)
+          failure.code = code
+          failure.status = response.status
+          throw failure
+        }
+        return data
+      }
+    }
+
+    const S = {
+      page: { height: '100%', overflowY: 'auto', overflowX: 'hidden', overscrollBehavior: 'contain', background: 'var(--dsw-alias-bg-base)', color: 'var(--dsw-alias-label-primary)' },
+      inner: { padding: '18px 20px 40px', maxWidth: 900, paddingTop: 'calc(var(--dsh-frame-top-clearance, 0px) + 12px)' },
+      header: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 12 },
+      title: { margin: 0, fontSize: 18, fontWeight: 600 },
+      sub: { marginTop: 3, fontSize: 12, color: 'var(--dsw-alias-label-secondary)' },
+      tabs: { display: 'flex', gap: 4, margin: '10px 0 14px', borderBottom: '1px solid var(--dsw-alias-border-l1)', flexWrap: 'wrap' },
+      card: { border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 10, background: 'var(--dsw-alias-bg-layer-1)', padding: '13px 15px', marginBottom: 12 },
+      line: { display: 'flex', gap: 10, padding: '3px 0', fontSize: 13, alignItems: 'baseline' },
+      label: { width: 88, flex: '0 0 auto', color: 'var(--dsw-alias-label-secondary)', fontSize: 12 },
+      value: { flex: 1, minWidth: 0, overflowWrap: 'anywhere' },
+      button: { border: '1px solid var(--dsw-alias-border-l2)', background: 'transparent', color: 'var(--dsw-alias-label-primary)', borderRadius: 8, padding: '5px 12px', fontSize: 13, cursor: 'pointer' },
+      primary: { border: '1px solid #3E6FD8', background: '#3E6FD8', color: '#fff', borderRadius: 8, padding: '7px 16px', fontSize: 13, fontWeight: 500, cursor: 'pointer' },
+      danger: { border: '1px solid var(--dsw-alias-border-l2)', background: 'transparent', color: 'var(--dsw-alias-state-error-primary)', borderRadius: 8, padding: '5px 12px', fontSize: 13, cursor: 'pointer' },
+      input: { width: '100%', boxSizing: 'border-box', padding: '7px 10px', borderRadius: 8, border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-bg-base)', color: 'var(--dsw-alias-label-primary)', fontSize: 13 },
+      row: { display: 'flex', alignItems: 'center', gap: 8, padding: '7px 6px', borderBottom: '1px solid var(--dsw-alias-border-l1)', fontSize: 13, borderRadius: 6 },
+      name: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+      meta: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)', flex: '0 0 auto' },
+      badge: (ok) => ({ fontSize: 11, padding: '2px 9px', borderRadius: 999, border: '1px solid var(--dsw-alias-border-l1)', color: ok ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-label-secondary)' }),
+      error: { color: 'var(--dsw-alias-state-error-primary)', fontSize: 13, margin: '8px 0', lineHeight: 1.6 },
+      notice: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12, margin: '6px 0', lineHeight: 1.7 },
+      pre: { margin: 0, padding: '10px 12px', background: 'var(--dsw-alias-bg-layer-2)', borderRadius: 8, fontSize: 12, lineHeight: 1.6, overflow: 'auto', maxHeight: 380, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
+      warn: { color: 'var(--dsw-alias-state-warn-primary)', fontSize: 13, margin: '6px 0', lineHeight: 1.6 },
+    }
+
+    function Tab({ active, onClick, children }) {
+      return h(
+        'button',
+        {
+          onClick,
+          role: 'tab',
+          'aria-selected': active,
+          style: {
+            border: 'none',
+            background: 'transparent',
+            padding: '7px 11px',
+            fontSize: 13,
+            cursor: 'pointer',
+            color: active ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-label-secondary)',
+            borderBottom: `2px solid ${active ? 'var(--dsw-alias-brand-primary)' : 'transparent'}`,
+            marginBottom: -1,
+          },
+        },
+        children,
+      )
+    }
+
+    function useAsync() {
+      const [busy, setBusy] = useState('')
+      const [error, setError] = useState('')
+      const run = useCallback(async (label, fn) => {
+        setBusy(label)
+        setError('')
+        try {
+          return await fn()
+        } catch (failure) {
+          setError(failure instanceof Error ? failure.message : String(failure))
+          return undefined
+        } finally {
+          setBusy('')
+        }
+      }, [])
+      // Background refresh: it must not touch busy or the error banner, or a
+      // 5-second poll would clear a just-shown failure and unlock a button whose
+      // action is still running.
+      const runSilent = useCallback(async (fn) => {
+        try {
+          return await fn()
+        } catch {
+          return undefined
+        }
+      }, [])
+      return { busy, error, setError, run, runSilent }
+    }
+
+    const LEVEL_MARK = { pass: '✓', warn: '!', block: '✕', info: '·' }
+    const PROBE_STATE = { listed: '已收录', absent: '未收录', unknown: '未知' }
+
+    function PreflightView({ report }) {
+      if (!report) return null
+      return h(
+        'div',
+        { style: S.card },
+        h('div', { style: { ...S.line, justifyContent: 'space-between' } },
+          h('strong', { style: { fontSize: 13 } }, report.ready ? '体检通过，可以发布' : '体检有阻断项'),
+          h('span', { style: S.meta, maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, report.dir),
+        ),
+        report.checks.map((check) =>
+          h(
+            'div',
+            { key: check.id, style: S.line },
+            h('span', { style: { ...S.meta, width: 14, flex: '0 0 auto', color: check.level === 'block' ? 'var(--dsw-alias-state-error-primary)' : check.level === 'warn' ? 'var(--dsw-alias-state-warn-primary)' : 'var(--dsw-alias-label-secondary)' } }, LEVEL_MARK[check.level] || '·'),
+            h('span', { style: S.value }, check.title, check.detail ? h('span', { style: S.meta }, ` — ${check.detail}`) : null),
+          ),
+        ),
+      )
+    }
+
+    function StepsView({ job }) {
+      if (!job) return null
+      const colors = { pending: 'var(--dsw-alias-label-secondary)', running: 'var(--dsw-alias-brand-primary)', done: 'var(--dsw-alias-state-success-primary)', failed: 'var(--dsw-alias-state-error-primary)' }
+      const marks = { pending: '○', running: '◐', done: '✓', failed: '✕' }
+      return h(
+        'div',
+        { style: S.card },
+        h('div', { style: { ...S.line, justifyContent: 'space-between' } },
+          h('strong', { style: { fontSize: 13 } }, job.finishedAt ? (job.ok ? '发布完成' : '发布未完成') : '发布进行中'),
+          h('span', { style: S.meta }, job.createdAt ? new Date(job.createdAt).toLocaleTimeString() : ''),
+        ),
+        job.steps.map((item) =>
+          h(
+            'div',
+            { key: item.id, style: S.line },
+            h('span', { style: { ...S.meta, width: 14, flex: '0 0 auto', color: colors[item.state] || 'inherit' } }, marks[item.state] || '·'),
+            h('span', { style: { width: 88, flex: '0 0 auto' } }, item.title),
+            h('span', { style: { ...S.value, color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, item.detail || ''),
+          ),
+        ),
+        job.releaseUrl
+          ? h('a', { href: job.releaseUrl, target: '_blank', rel: 'noreferrer', style: { fontSize: 12, color: 'var(--dsw-alias-brand-primary)' } }, '打开 Release')
+          : null,
+      )
+    }
+
+    function Console() {
+      const bridge = useBridge()
+      const api = useMemo(() => (bridge ? makeApi(bridge) : null), [bridge])
+      const [tab, setTab] = useState('status')
+      const [status, setStatus] = useState(null)
+      const { busy, error, setError, run, runSilent } = useAsync()
+
+      const [repos, setRepos] = useState([])
+      const [repoQuery, setRepoQuery] = useState('')
+      const [selectedRepo, setSelectedRepo] = useState('')
+      const [tree, setTree] = useState(null)
+      const [file, setFile] = useState(null)
+      const [fileError, setFileError] = useState('')
+      const [editing, setEditing] = useState(false)
+      const [draft, setDraft] = useState('')
+      const [commitMessage, setCommitMessage] = useState('')
+
+      const [inbox, setInbox] = useState({ issues: null, pulls: null, runs: null, errors: [] })
+
+      const [publishDir, setPublishDir] = useState('')
+      const [report, setReport] = useState(null)
+      const [job, setJob] = useState(null)
+
+      const [probeName, setProbeName] = useState('')
+      const [probeVersion, setProbeVersion] = useState('')
+      const [probe, setProbe] = useState(null)
+      const [reposLoaded, setReposLoaded] = useState(false)
+      const [reposTotal, setReposTotal] = useState(0)
+      const [setupUrl, setSetupUrl] = useState('')
+      const [discovered, setDiscovered] = useState(null)
+      const [discoverError, setDiscoverError] = useState('')
+      const [discoverRoot, setDiscoverRoot] = useState('')
+      const [repoTarget, setRepoTarget] = useState('')
+      const [repoTargetEdited, setRepoTargetEdited] = useState(false)
+      const [preflightingDir, setPreflightingDir] = useState('')
+      const [showAdvanced, setShowAdvanced] = useState(false)
+      const [publishBranch, setPublishBranch] = useState('')
+      const [publishNotes, setPublishNotes] = useState('')
+
+      const refreshStatus = useCallback(async () => {
+        if (!api) return
+        const next = await run('status', () => api('status'))
+        if (next) setStatus(next)
+      }, [api, run])
+
+      // Background poll: silent, so it never clears a failure banner or unlocks
+      // a button whose action is still in flight.
+      const refreshStatusSilently = useCallback(async () => {
+        if (!api) return
+        const next = await runSilent(() => api('status'))
+        if (next) setStatus(next)
+      }, [api, runSilent])
+
+      useEffect(() => {
+        if (!api) return
+        void refreshStatus()
+      }, [api, refreshStatus])
+
+      // Re-attach to a publish job that was still running when the panel unmounted.
+      useEffect(() => {
+        if (!api) return
+        void (async () => {
+          const data = await runSilent(() => api('publish/jobs'))
+          const items = data && Array.isArray(data.items) ? data.items : []
+          const latest = items[items.length - 1]
+          if (latest) setJob(latest)
+        })()
+      }, [api, runSilent])
+
+      // Local discovery needs no GitHub sign-in, so the panel has something
+      // useful to show on first open even before an App exists.
+      useEffect(() => {
+        if (!api) return
+        let cancelled = false
+        void (async () => {
+          const data = await runSilent(() => api('discover'))
+          if (cancelled) return
+          if (!data) {
+            setDiscoverError('扫描失败：Host 没有返回结果。可以在卡片里手填一个父目录再试。')
+            return
+          }
+          setDiscovered(data)
+          const first = data.items && data.items[0]
+          if (first) {
+            setPublishDir((current) => current || first.dir)
+            setRepoTarget((current) => (current || repoTargetEdited ? current : first.suggestedRepo))
+            setProbeName((current) => current || first.name)
+          }
+        })()
+        return () => {
+          cancelled = true
+        }
+      }, [api, runSilent, repoTargetEdited])
+
+      // Poll fast while the chain is incomplete, and slowly afterwards so an
+      // uninstall on GitHub is noticed instead of freezing the panel at 已连接.
+      useEffect(() => {
+        if (!api) return undefined
+        const interval = status && status.installation ? 30000 : 5000
+        const timer = setInterval(() => {
+          void refreshStatusSilently()
+        }, interval)
+        return () => clearInterval(timer)
+      }, [api, status, refreshStatusSilently])
+
+      if (!api) {
+        return h('div', { style: S.inner },
+          h('h2', { style: S.title }, 'GitHub 控制台'),
+          h('p', { style: S.error }, '面板桥未注入：刷新页面（Ctrl+R）。若仍然如此，插件 Host 未激活或 webServer 未就绪。'),
+        )
+      }
+      const loadRepos = () => run('repos', async () => {
+        const data = await api('repos', { q: repoQuery })
+        setRepos(data.items || [])
+        setReposTotal(data.total || 0)
+        setReposLoaded(true)
+        return data
+      })
+
+      const openRepo = (fullName) => {
+        const [owner, name] = String(fullName).split('/')
+        setSelectedRepo(fullName)
+        setFile(null)
+        setFileError('')
+        void run('tree', async () => {
+          const data = await api('tree', { owner, name })
+          setTree(data)
+        })
+      }
+
+      const openFile = (entryPath) => {
+        const [owner, name] = selectedRepo.split('/')
+        setFileError('')
+        setEditing(false)
+        setDraft('')
+        void run('file', async () => {
+          try {
+            const data = await api('file/read', { owner, name, path: entryPath })
+            setFile(data)
+          } catch (failure) {
+            setFileError(failure instanceof Error ? failure.message : String(failure))
+          }
+        })
+      }
+
+      // The sha read with the file is sent back, so a concurrent edit on GitHub
+      // fails with REF_CONFLICT instead of being overwritten.
+      const saveFile = () => {
+        if (!file) return
+        const [owner, name] = selectedRepo.split('/')
+        void run('save', async () => {
+          try {
+            const result = await api('file/write', {
+              owner,
+              name,
+              path: file.path,
+              text: draft,
+              sha: file.sha,
+              message: commitMessage || `chore: update ${file.path}`,
+            })
+            setEditing(false)
+            setCommitMessage('')
+            const fresh = await api('file/read', { owner, name, path: file.path })
+            setFile(fresh)
+            return result
+          } catch (failure) {
+            setFileError(failure instanceof Error ? failure.message : String(failure))
+            return undefined
+          }
+        })
+      }
+
+      const targetRepoFull = () => {
+        const owner = status && status.installation ? status.installation.account : ''
+        const repo = String(repoTarget).trim()
+        return owner && repo ? `${owner}/${repo}` : ''
+      }
+
+      const runDiscover = async (root) => {
+        setDiscoverError('')
+        const data = await runSilent(() => api('discover', { root: typeof root === 'string' ? root.trim() : '' }))
+        if (!data) {
+          setDiscoverError('扫描失败：Host 没有返回结果。换一个父目录再试，或直接在「发布」页填插件目录。')
+          return
+        }
+        setDiscovered(data)
+        // Keep the wizard pointing at something that exists after a rescan.
+        const first = data.items && data.items[0]
+        if (first) {
+          setPublishDir((current) => current || first.dir)
+          setRepoTarget((current) => (current || repoTargetEdited ? current : first.suggestedRepo))
+          setProbeName((current) => current || first.name)
+        }
+      }
+
+      const useCandidate = (item) => {
+        setPublishDir(item.dir)
+        // Choosing a directory re-derives the repository name unless the user
+        // typed one; otherwise plugin B's files could be pushed into A's repo.
+        if (!repoTargetEdited) setRepoTarget(item.suggestedRepo || item.name.replace(/^@[^/]+\//, ''))
+        setProbeName(item.name)
+        setReport(null)
+        setTab('publish')
+        void runPreflight(item.dir)
+      }
+
+      const loadInbox = () => {
+        const [owner, name] = String(selectedRepo || targetRepoFull()).split('/')
+        if (!owner || !name) {
+          setError('先选一个仓库')
+          return
+        }
+        void run('inbox', async () => {
+          // One missing permission must not blank the other two sections.
+          const settled = await Promise.allSettled([
+            api('issues', { owner, name, state: 'open' }),
+            api('pulls', { owner, name, state: 'open' }),
+            api('actions', { owner, name }),
+          ])
+          const errors = settled
+            .map((item, index) => (item.status === 'rejected' ? `${['Issues', 'Pull requests', 'Actions'][index]}：${item.reason && item.reason.message ? item.reason.message : item.reason}` : ''))
+            .filter(Boolean)
+          setInbox({
+            issues: settled[0].status === 'fulfilled' ? settled[0].value : null,
+            pulls: settled[1].status === 'fulfilled' ? settled[1].value : null,
+            runs: settled[2].status === 'fulfilled' ? settled[2].value : null,
+            errors,
+          })
+        })
+      }
+
+      const runPreflight = async (dirOverride) => {
+        const dir = dirOverride || publishDir
+        if (!String(dir).trim()) {
+          setError('先选一个插件目录：可以在上方「本地发现」里点体检，或在这里填绝对路径')
+          return undefined
+        }
+        setPreflightingDir(dir)
+        const data = await run('preflight', () => api('publish/preflight', { dir }))
+        setPreflightingDir('')
+        if (!data) return undefined
+        setReport(data)
+        if (data.package) {
+          setProbeName((current) => current || data.package.name)
+          setProbeVersion((current) => current || data.package.version)
+          if (!repoTargetEdited) {
+            setRepoTarget(String(data.package.name || '').replace(/^@[^/]+\//, '').replace(/[^A-Za-z0-9._-]/g, '-'))
+          }
+        }
+        if (dirOverride) setPublishDir(dir)
+        return data
+      }
+
+      // The wizard asks three questions: which directory, which account, which
+      // repository name. Branch, message and notes live under 高级.
+      const startPublish = () => {
+        const owner = status && status.installation ? status.installation.account : ''
+        const repo = String(repoTarget).trim()
+        if (!String(publishDir).trim()) {
+          setError('还没有选插件目录：先在「本地发现」里点一个，或填写目录路径')
+          return
+        }
+        if (!owner) {
+          setError('还没有连接 GitHub 账号：先完成第 2 步')
+          return
+        }
+        if (!repo) {
+          setError('还需要一个仓库名（默认取 package.json 的名字）')
+          return
+        }
+        void run('publish', async () => {
+          const started = await api('publish/run', {
+            dir: publishDir,
+            owner,
+            repo,
+            branch: publishBranch.trim() || undefined,
+            notes: publishNotes.trim() || undefined,
+          })
+          setTab('publish')
+          for (let attempt = 0; attempt < 120; attempt++) {
+            const next = await api('publish/job', { jobId: started.jobId })
+            setJob(next)
+            if (next.preflight && next.preflight.package) {
+              setProbeName((current) => current || next.preflight.package.name)
+              setProbeVersion((current) => current || next.preflight.package.version)
+            }
+            if (next.finishedAt) return next
+            await new Promise((resolve) => setTimeout(resolve, 1000))
+          }
+          setError('发布轮询超过 120 秒仍未结束：任务仍在 Host 侧运行，可稍后重新发布同一版本（已完成步骤会跳过）')
+          return undefined
+        })
+      }
+
+      const targetOwner = status && status.installation ? status.installation.account : ''
+      const createRepoUrl = targetOwner
+        ? targetOwner === (status && status.app && status.app.owner)
+          ? `https://github.com/new?name=${encodeURIComponent(repoTarget || 'my-plugin')}&visibility=private&description=${encodeURIComponent('DSH plugin')}`
+          : `https://github.com/organizations/${encodeURIComponent(targetOwner)}/repositories/new?name=${encodeURIComponent(repoTarget || 'my-plugin')}&visibility=private&description=${encodeURIComponent('DSH plugin')}`
+        : ''
+
+      const runProbe = () => {
+        const [owner, repo] = targetRepoFull().split('/')
+        if (!probeName.trim()) {
+          setError('先填包名（package.json 的 name）')
+          return
+        }
+        void run('probe', async () => {
+          const data = await api('market/probe', {
+            name: probeName.trim(),
+            owner,
+            repo,
+            version: probeVersion.trim(),
+          })
+          setProbe(data)
+          return data
+        })
+      }
+
+      // An existing App must never be re-registered by accident: that replaces
+      // the private key and drops the chosen installation. Only the status page
+      // offers 重新注册, and it passes reset after a confirmation.
+      const registerApp = (reset) => run('register', async () => {
+        const data = await api('auth/register', reset === true ? { reset: true } : {})
+        setSetupUrl(data.setupUrl)
+        // Popups are often blocked in the desktop window; the visible link below
+        // the header stays available either way.
+        try {
+          window.open(data.setupUrl, '_blank', 'noreferrer')
+        } catch {
+          /* the visible link is the fallback */
+        }
+        return data
+      })
+
+      const installUrl = status && status.app && status.app.slug
+        ? `https://github.com/apps/${status.app.slug}/installations/new`
+        : 'https://github.com/settings/installations'
+
+      // The saved installation may be gone (uninstalled on GitHub): compare it
+      // with the live list instead of trusting the local record.
+      const liveIds = Array.isArray(status && status.installations)
+        ? status.installations.map((item) => String(item.id))
+        : []
+      const installationStale = Boolean(
+        status && status.installation && liveIds.length > 0 && !liveIds.includes(String(status.installation.id)),
+      )
+
+      const badge = status && status.configured
+        ? status.installation ? `已连接 ${status.installation.account}` : 'App 已注册，尚未安装'
+        : '未配置'
+
+      return h('div', { style: S.inner },
+        h('div', { style: S.header },
+          h('div', null,
+            h('h2', { style: S.title }, 'GitHub 控制台'),
+            h('div', { style: S.sub }, `v${status ? status.version : '0.1.0'} · ${badge}${status && status.repositoryCount !== null && status.repositoryCount !== undefined ? ` · ${status.repositoryCount} 个仓库` : ''}`),
+          ),
+          h('span', { style: S.badge(Boolean(status && status.installation)) }, busy ? '处理中…' : status && status.installation ? '已连接' : '未就绪'),
+        ),
+        error ? h('div', { style: S.error }, error) : null,
+        installationStale
+          ? h('div', { style: S.warn },
+              `本地记录的安装（id ${status.installation.id}）在 App 的安装列表里已经找不到了：可能已在 GitHub 上取消。`,
+              h('button', { style: { ...S.button, marginLeft: 8, padding: '2px 10px', fontSize: 12 }, onClick: () => run('resetInstall', async () => { await api('auth/reset'); await refreshStatus() }) }, '清除本地凭据'),
+            )
+          : null,
+        // A blocked popup must never be a dead end: this link works everywhere.
+        setupUrl
+          ? h('div', { style: { ...S.card, borderColor: 'var(--dsw-alias-border-l2)' } },
+            h('strong', { style: { fontSize: 13 } }, '新窗口没打开？手动继续'),
+            h('p', { style: S.notice }, '复制或点下面的地址打开 GitHub 创建页；完成后回到这里，状态会自动更新。'),
+            h('a', { href: setupUrl, target: '_blank', rel: 'noreferrer', style: { color: 'var(--dsw-alias-brand-primary)', fontSize: 12, overflowWrap: 'anywhere' } }, setupUrl),
+          )
+          : null,
+        // First-run card: local discovery and an offline report work with no
+        // GitHub account at all, so the first thing a new user sees is value.
+        h('div', { style: { ...S.card, borderColor: 'var(--dsw-alias-border-l2)' } },
+          h('div', { style: { ...S.line, justifyContent: 'space-between' } },
+            h('strong', { style: { fontSize: 13 } },
+              discovered && discovered.count
+                ? `发现 ${discovered.count} 个可以发布的插件`
+                : '先看本地：哪些目录可以发布'),
+            h('div', { style: { display: 'flex', gap: 6 } },
+              h('button', { style: S.button, disabled: busy === 'discover', onClick: () => runDiscover(discoverRoot) }, busy === 'discover' ? '扫描中…' : '重新扫描'),
+            ),
+          ),
+          discovered === null && !discoverError
+            ? h('p', { style: S.notice }, '正在扫描工作区…')
+            : null,
+          discoverError
+            ? h('div', null,
+              h('div', { style: S.warn }, discoverError),
+              h('div', { style: { display: 'flex', gap: 8, marginTop: 6 } },
+                h('input', { style: S.input, value: discoverRoot, placeholder: '换一个父目录再试，例如 C:\\Users\\你\\projects', onChange: (event) => setDiscoverRoot(event.target.value), onKeyDown: (event) => { if (event.key === 'Enter') void runDiscover(discoverRoot) } }),
+                h('button', { style: S.button, onClick: () => runDiscover(discoverRoot) }, '扫描'),
+              ),
+            )
+            : null,
+          discovered && discovered.count === 0
+            ? h('div', null,
+              h('p', { style: S.notice }, '没找到声明 dsh.bundle.patch 的插件目录（只扫项目根及其下两级）。填一个父目录再扫一次：'),
+              h('div', { style: { display: 'flex', gap: 8, marginTop: 6 } },
+                h('input', { style: S.input, value: discoverRoot, placeholder: '例如 C:\\Users\\你\\projects', onChange: (event) => setDiscoverRoot(event.target.value), onKeyDown: (event) => { if (event.key === 'Enter') void runDiscover(discoverRoot) } }),
+                h('button', { style: S.button, disabled: busy === 'discover', onClick: () => runDiscover(discoverRoot) }, '扫描'),
+              ),
+            )
+            : null,
+          (discovered ? discovered.items : []).slice(0, 8).map((item) =>
+            h('div', { key: item.dir, style: S.row },
+              h('span', { style: S.name, title: item.dir }, item.name || item.dir),
+              h('span', { style: S.meta }, item.version || ''),
+              h('button', { style: S.button, disabled: Boolean(preflightingDir), onClick: () => useCandidate(item) }, preflightingDir === item.dir ? '体检中…' : '体检'),
+            ),
+          ),
+          discovered && discovered.count > 8
+            ? h('p', { style: S.notice }, `只列出最近修改的 8 个（共 ${discovered.count} 个${discovered.limited ? '，已达到 40 条扫描上限' : ''}）；其余可在「发布」页直接填目录。`)
+            : null,
+          discovered && discovered.roots && discovered.roots.length
+            ? h('p', { style: S.notice }, '已扫描：', discovered.roots.map((item) => `${item.root}${item.exists ? `（${item.found}）` : '（不存在）'}`).join(' · '))
+            : null,
+          h('p', { style: S.notice }, '扫描只读本地文件；体检会把包名发到 npm registry 查重，除此之外不上传任何内容，也不需要 GitHub 账号。'),
+        ),
+        h('div', { style: S.tabs, role: 'tablist' },
+          ['status', 'repos', 'inbox', 'publish', 'market'].map((key) =>
+            h(Tab, { key, active: tab === key, onClick: () => { setTab(key); if (key === 'repos' && !reposLoaded) loadRepos() } },
+              { status: '状态', repos: '仓库', inbox: '收件箱', publish: '发布', market: '市场' }[key]),
+          ),
+        ),
+
+        tab === 'status'
+          ? h('div', null,
+            h('div', { style: S.card },
+              h('div', { style: S.line }, h('span', { style: S.label }, 'GitHub App'), h('span', { style: S.value }, status && status.app ? `${status.app.name || '未命名'} · ID ${status.app.appId}` : '尚未注册')),
+              h('div', { style: S.line }, h('span', { style: S.label }, '安装'), h('span', { style: S.value }, status && status.installation ? `${status.installation.account} (id ${status.installation.id})` : status && status.app ? 'App 已就绪，但还没安装到任何账号' : '尚未注册')),
+              status && status.app
+                ? h('div', { style: S.line }, h('span', { style: S.label }, '令牌'), h('span', { style: S.value }, status.installationToken ? `有效至 ${new Date(status.installationToken.expiresAt).toLocaleTimeString()}` : '尚未换取（首次调用时自动获取）'))
+                : null,
+              h('div', { style: S.line }, h('span', { style: S.label }, '发布默认'), h('span', { style: S.value }, status && status.publish ? `分支 ${status.publish.branch} · topic ${status.publish.topic}` : '')),
+              status && status.error ? h('div', { style: S.warn }, status.error) : null,
+              status && status.errors && status.errors.length
+                ? status.errors.map((item, index) => h('div', { key: index, style: S.warn }, item))
+                : null,
+              status && status.network && status.network.hint
+                ? h('div', { style: S.warn }, status.network.hint)
+                : null,
+            ),
+            // Next-step card: exactly one primary action per state, so a user who
+            // just registered is never told to register again.
+            h('div', { style: S.card },
+              h('strong', { style: { fontSize: 13 } }, !status || !status.configured
+                ? '第 1 步：注册一个仅你可见的 GitHub App'
+                : !status.installation
+                  ? '第 2 步：把 App 安装到你的账号或组织'
+                  : '已就绪：可以浏览仓库与发布插件'),
+              h('p', { style: S.notice }, !status || !status.configured
+                ? '点击后会在你的 GitHub 账号下创建一个私有 App（权限：仓库内容读写 / 管理 / PR / Issue / Actions / Workflows）。私钥只写入 DSH 凭据服务，面板永远拿不到原文。'
+                : !status.installation
+                  ? '安装时选择要交给插件的仓库（可选全部或指定仓库）。装完通常几秒后自动更新；没反应再点「刷新状态」。'
+                  : '仓库页可以浏览文件并直接提交修改；发布页可以体检并推送到已存在的仓库。'),
+              h('div', { style: { display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap', alignItems: 'center' } },
+                !status || !status.configured
+                  ? h('button', { style: S.primary, disabled: busy === 'register', onClick: () => registerApp(false) }, busy === 'register' ? '准备中…' : '注册 GitHub App')
+                  : !status.installation
+                    ? h('a', { href: installUrl, target: '_blank', rel: 'noreferrer', style: { ...S.primary, display: 'inline-block', textDecoration: 'none' } }, '打开 App 安装页')
+                    : null,
+                h('button', { style: S.button, disabled: busy === 'status', onClick: refreshStatus }, busy === 'status' ? '刷新中…' : '刷新状态'),
+                status && status.configured
+                  ? h('button', {
+                      style: S.danger,
+                      disabled: busy === 'register',
+                      onClick: () => {
+                        const ok = typeof window === 'undefined' || window.confirm('重新注册会替换本机保存的 App 私钥，并清掉已选安装。确定继续？')
+                        if (!ok) return
+                        void registerApp(true)
+                      },
+                    }, '重新注册 GitHub App')
+                  : null,
+                status && status.configured
+                  ? h('button', {
+                      style: S.danger,
+                      disabled: busy === 'reset',
+                      onClick: () => {
+                        const ok = typeof window === 'undefined' || window.confirm('清除本机保存的 GitHub App 凭据？私钥本机只有这一份，清除后需要重新注册 App。')
+                        if (!ok) return
+                        void run('reset', async () => {
+                          await api('auth/reset')
+                          setSetupUrl('')
+                          await refreshStatus()
+                        })
+                      },
+                    }, '清除本地 App 凭据')
+                  : null,
+              ),
+              setupUrl
+                ? h('p', { style: S.notice },
+                  '若新窗口没有自动打开，手动打开：',
+                  h('br'),
+                  h('a', { href: setupUrl, target: '_blank', rel: 'noreferrer', style: { color: 'var(--dsw-alias-brand-primary)', overflowWrap: 'anywhere' } }, setupUrl),
+                )
+                : null,
+            ),
+            status && status.installations && status.installations.length
+              ? h('div', { style: S.card },
+                h('strong', { style: { fontSize: 13 } }, '选择 installation'),
+                status.installations.map((item) =>
+                  h('div', { key: item.id, style: S.row },
+                    h('span', { style: S.name }, `${item.account}${item.accountType ? ` · ${item.accountType}` : ''}`),
+                    h('span', { style: S.meta }, `id ${item.id}`),
+                    status.installation && String(status.installation.id) === String(item.id)
+                      ? h('span', { style: S.badge(true) }, '当前')
+                      : h('button', { style: S.button, disabled: busy === 'select', onClick: () => run('select', async () => { await api('installations/select', { id: item.id }); await refreshStatus() }) }, '使用'),
+                  ),
+                ),
+              )
+              : null,
+          )
+          : null,
+
+        tab === 'repos'
+          ? h('div', null,
+            h('div', { style: { display: 'flex', gap: 8, marginBottom: 10 } },
+              h('input', { style: S.input, value: repoQuery, placeholder: '按 owner/name 过滤', onChange: (event) => setRepoQuery(event.target.value), onKeyDown: (event) => { if (event.key === 'Enter') void loadRepos() } }),
+              h('button', { style: S.button, disabled: busy === 'repos', onClick: loadRepos }, busy === 'repos' ? '查询中…' : '查询'),
+            ),
+            !reposLoaded
+              ? h('p', { style: S.notice }, '点「查询」列出 App 安装范围内的仓库。')
+              : repos.length === 0
+                ? h('p', { style: S.notice }, reposTotal > 0 ? '没有匹配的仓库，换个过滤词试试。' : 'App 的安装范围内还没有仓库：到 GitHub → Settings → Applications 里给这个安装添加仓库。')
+                : h('div', { style: S.card },
+                  h('div', { style: { ...S.line, justifyContent: 'space-between' } },
+                    h('span', { style: S.meta }, `共 ${reposTotal} 个，显示 ${repos.length} 个`),
+                  ),
+                  repos.map((repo) =>
+                    h('div', { key: repo.id, style: { ...S.row, cursor: 'pointer', background: selectedRepo === repo.fullName ? 'var(--dsw-alias-bg-layer-2)' : 'transparent' }, onClick: () => openRepo(repo.fullName) },
+                      h('span', { style: S.name }, repo.fullName),
+                      h('span', { style: S.meta }, repo.private ? '私有' : '公开'),
+                      h('span', { style: S.meta }, repo.defaultBranch),
+                    ),
+                  ),
+                ),
+            tree
+              ? h('div', { style: S.card },
+                h('div', { style: { ...S.line, justifyContent: 'space-between' } },
+                  h('strong', { style: { fontSize: 13 } }, `${selectedRepo} @ ${tree.ref}`),
+                  h('span', { style: S.meta }, `${tree.returned} 项${tree.truncated ? '（已截断）' : ''}`),
+                ),
+                h('div', { style: { maxHeight: 260, overflowY: 'auto' } },
+                  tree.entries.filter((entry) => entry.type === 'blob').slice(0, 200).map((entry) =>
+                    h('div', { key: entry.sha + entry.path, style: { ...S.row, cursor: 'pointer' }, onClick: () => openFile(entry.path) },
+                      h('span', { style: S.name }, entry.path),
+                      h('span', { style: S.meta }, entry.size === null ? '' : `${entry.size} B`),
+                    ),
+                  ),
+                ),
+              )
+              : null,
+            fileError ? h('div', { style: S.error }, fileError) : null,
+            file
+              ? h('div', { style: S.card },
+                h('div', { style: { ...S.line, justifyContent: 'space-between' } },
+                  h('strong', { style: { fontSize: 13 } }, file.path),
+                  h('span', { style: S.meta }, `${file.size} B · sha ${String(file.sha).slice(0, 7)}`),
+                ),
+                editing
+                  ? h('div', null,
+                    h('textarea', {
+                      style: { ...S.input, minHeight: 260, fontFamily: 'ui-monospace, Consolas, monospace', lineHeight: 1.5, marginTop: 8 },
+                      value: draft,
+                      spellCheck: false,
+                      onChange: (event) => setDraft(event.target.value),
+                    }),
+                    h('div', { style: { display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' } },
+                      h('input', { style: { ...S.input, flex: 1, minWidth: 180 }, value: commitMessage, placeholder: `chore: update ${file.path}`, onChange: (event) => setCommitMessage(event.target.value) }),
+                      h('button', { style: S.primary, disabled: busy === 'save', onClick: saveFile }, busy === 'save' ? '提交中…' : '提交并直接进默认分支'),
+                      h('button', { style: S.button, onClick: () => { setEditing(false); setDraft('') } }, '放弃'),
+                      h('button', { style: S.button, disabled: busy === 'file', onClick: () => openFile(file.path) }, '重新读取远端版本'),
+                    ),
+                    h('p', { style: S.notice }, '提交会直接写到仓库的默认分支（不自动开 PR）。若远端在你编辑期间有改动，提交会被拒绝并提示冲突，此时先「重新读取远端版本」，草稿仍在编辑框里。'),
+                  )
+                  : h('div', null,
+                    h('pre', { style: S.pre }, file.text),
+                    h('div', { style: { display: 'flex', gap: 8, marginTop: 8 } },
+                      h('button', { style: S.button, onClick: () => { setEditing(true); setDraft(file.text) } }, '编辑'),
+                    ),
+                  ),
+              )
+              : null,
+          )
+          : null,
+
+        tab === 'inbox'
+          ? h('div', null,
+            h('div', { style: { display: 'flex', gap: 8, marginBottom: 10, flexWrap: 'wrap' } },
+              h('span', { style: { ...S.meta, alignSelf: 'center' } }, selectedRepo || targetRepoFull() || '未选仓库'),
+              h('button', { style: S.button, disabled: busy === 'inbox', onClick: loadInbox }, busy === 'inbox' ? '拉取中…' : '拉取'),
+            ),
+            inbox.errors && inbox.errors.length
+              ? inbox.errors.map((item, index) => h('div', { key: index, style: S.warn }, item))
+              : null,
+            inbox.issues
+              ? h('div', { style: S.card },
+                h('strong', { style: { fontSize: 13 } }, `Issues (${inbox.issues.returned})`),
+                inbox.issues.items.map((item) =>
+                  h('div', { key: item.number, style: S.row },
+                    h('span', { style: { ...S.meta, width: 46 } }, `#${item.number}`),
+                    h('span', { style: S.name }, item.title),
+                    h('span', { style: S.meta }, item.isPullRequest ? 'PR' : item.user),
+                  ),
+                ),
+              )
+              : null,
+            inbox.pulls
+              ? h('div', { style: S.card },
+                h('strong', { style: { fontSize: 13 } }, `Pull requests (${inbox.pulls.returned})`),
+                inbox.pulls.items.map((item) =>
+                  h('div', { key: item.number, style: S.row },
+                    h('span', { style: { ...S.meta, width: 46 } }, `#${item.number}`),
+                    h('span', { style: S.name }, item.title),
+                    h('span', { style: S.meta }, `${item.head} → ${item.base}`),
+                  ),
+                ),
+              )
+              : null,
+            inbox.runs
+              ? h('div', { style: S.card },
+                h('strong', { style: { fontSize: 13 } }, `Actions (${inbox.runs.items.length})`),
+                inbox.runs.items.map((item) =>
+                  h('div', { key: item.id, style: S.row },
+                    h('span', { style: S.name }, item.name),
+                    h('span', { style: S.meta }, `${item.status}${item.conclusion ? ` / ${item.conclusion}` : ''}`),
+                    h('span', { style: S.meta }, item.branch || ''),
+                  ),
+                ),
+              )
+              : null,
+          )
+          : null,
+
+        tab === 'publish'
+          ? h('div', null,
+            h('div', { style: S.card },
+              h('strong', { style: { fontSize: 13 } }, '把它发到 GitHub'),
+              h('label', { style: { display: 'block', margin: '10px 0 4px', fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, '1. 要发布的插件'),
+              h('input', { style: S.input, value: publishDir, placeholder: '插件目录，例如 …\\my-plugin', onChange: (event) => setPublishDir(event.target.value) }),
+              discovered && discovered.items && discovered.items.length
+                ? h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 } },
+                  h('span', { style: { ...S.meta, alignSelf: 'center' } }, '或从本地发现里选：'),
+                  discovered.items.slice(0, 4).map((item) =>
+                    h('button', { key: item.dir, style: { ...S.button, padding: '2px 8px', fontSize: 12 }, disabled: Boolean(preflightingDir), onClick: () => useCandidate(item) }, item.name || item.dir),
+                  ),
+                )
+                : null,
+              h('label', { style: { display: 'block', margin: '10px 0 4px', fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, '2. 发布到哪个账号'),
+              targetOwner
+                ? h('div', { style: { ...S.line, padding: '2px 0' } },
+                    h('span', { style: S.value }, targetOwner),
+                    h('span', { style: S.meta }, status && status.installation ? `installation ${status.installation.id}` : ''),
+                  )
+                : !status || !status.configured
+                  ? h('button', { style: S.primary, disabled: busy === 'register', onClick: () => registerApp(false) }, busy === 'register' ? '准备中…' : '连接 GitHub（点一次）')
+                  : h('div', null,
+                    h('a', { href: installUrl, target: '_blank', rel: 'noreferrer', style: { ...S.primary, display: 'inline-block', textDecoration: 'none' } }, '打开 App 安装页'),
+                    h('p', { style: S.notice }, 'App 已注册但还没安装到账号；装完几秒后这里会自动变成账号名。'),
+                  ),
+              h('label', { style: { display: 'block', margin: '10px 0 4px', fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, '3. 仓库名'),
+              h('input', { style: S.input, value: repoTarget, placeholder: 'my-plugin', onChange: (event) => { setRepoTarget(event.target.value); setRepoTargetEdited(true) } }),
+              targetOwner && repoTarget
+                ? h('p', { style: S.notice }, '将发布到：', h('strong', null, `${targetOwner}/${repoTarget}`))
+                : null,
+              h('p', { style: { ...S.warn, fontSize: 12 } }, '目标仓库必须已经存在，并且已经授权给这个 App；插件不会替你新建仓库。'),
+              createRepoUrl
+                ? h('p', { style: S.notice },
+                    '还没有这个仓库？',
+                    h('a', { href: createRepoUrl, target: '_blank', rel: 'noreferrer', style: { color: 'var(--dsw-alias-brand-primary)' } }, '在 GitHub 上建一个同名仓库'),
+                    '，建好后回 GitHub 把新仓库勾进这个 App 的安装范围，再回来点发布。',
+                  )
+                : null,
+              h('div', { style: { display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' } },
+                h('button', { style: S.button, disabled: busy === 'preflight', onClick: () => { void runPreflight() } }, preflightingDir ? '体检中…' : '先体检（不推送文件）'),
+                h('button', { style: S.primary, disabled: busy === 'publish' || !targetOwner, onClick: startPublish }, busy === 'publish' ? '发布中…' : '发布到 GitHub'),
+              ),
+              !targetOwner
+                ? h('p', { style: S.notice }, '按钮灰着是因为还没完成第 2 步。')
+                : null,
+              h('button', { style: { ...S.button, marginTop: 10, padding: '3px 10px', fontSize: 12 }, onClick: () => setShowAdvanced((value) => !value) },
+                showAdvanced ? '收起高级设置' : '高级设置（分支 / 说明）'),
+              showAdvanced
+                ? h('div', null,
+                  h('label', { style: { display: 'block', margin: '10px 0 4px', fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, `分支（默认 ${status && status.publish ? status.publish.branch : 'main'}）`),
+                  h('input', { style: S.input, value: publishBranch, placeholder: status && status.publish ? status.publish.branch : 'main', onChange: (event) => setPublishBranch(event.target.value) }),
+                  h('label', { style: { display: 'block', margin: '10px 0 4px', fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, 'Release 说明（可留空）'),
+                  h('textarea', { style: { ...S.input, minHeight: 70 }, value: publishNotes, onChange: (event) => setPublishNotes(event.target.value) }),
+                  h('p', { style: S.notice }, `发布会在仓库上设置 ${status && status.publish ? status.publish.topic : 'dsh-plugin'} topic，供插件市场索引抓取。`),
+                )
+                : null,
+              h('p', { style: S.notice }, '发布会把目录里的文件提交到这个仓库，建一个 v<版本> 的 Release，并检查是否已被市场收录。不会执行 npm install 或仓库里的任何脚本；同一版本重跑不会产生第二个 Release。'),
+            ),
+            h(PreflightView, { report }),
+            h(StepsView, { job }),
+          )
+          : null,
+
+        tab === 'market'
+          ? h('div', null,
+            h('div', { style: S.card },
+              h('label', { style: { display: 'block', fontSize: 12, color: 'var(--dsw-alias-label-secondary)', marginBottom: 4 } }, '包名（npm 名，如 dsh-my-plugin）'),
+              h('input', { style: S.input, value: probeName, placeholder: 'dsh-my-plugin', onChange: (event) => setProbeName(event.target.value) }),
+              h('label', { style: { display: 'block', fontSize: 12, color: 'var(--dsw-alias-label-secondary)', margin: '10px 0 4px' } }, '版本号（探测 Release 用；体检后自动填入 package.json 的版本）'),
+              h('input', { style: S.input, value: probeVersion, placeholder: '0.1.0', onChange: (event) => setProbeVersion(event.target.value) }),
+              h('p', { style: S.notice }, `仓库取自发布页：${targetOwner ? `${targetOwner}/${repoTarget || '?'}` : '未连接账号（GitHub 侧两项会跳过）'}。探测失败一律记作「未知」，不判为未收录；收录通常滞后 1–2 天。`),
+              h('div', { style: { display: 'flex', gap: 8, marginTop: 8 } },
+                h('button', { style: S.button, disabled: busy === 'probe', onClick: runProbe }, busy === 'probe' ? '探测中…' : '探测'),
+              ),
+            ),
+            probe
+              ? h('div', { style: S.card },
+                h('div', { style: { ...S.line, justifyContent: 'space-between' } },
+                  h('strong', { style: { fontSize: 13 } }, '探测结果'),
+                  h('span', { style: S.badge(probe.summary === 'listed') }, PROBE_STATE[probe.summary] || probe.summary),
+                ),
+                probe.results.map((item) =>
+                  h('div', { key: item.id, style: S.row },
+                    h('span', { style: S.name }, item.id),
+                    h('span', { style: { ...S.meta, width: 52 } }, PROBE_STATE[item.state] || item.state),
+                    h('span', { style: { ...S.meta, maxWidth: 240, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.detail),
+                  ),
+                ),
+              )
+              : null,
+          )
+          : null,
+      )
+    }
+
+    const Page = () => h('div', { style: S.page }, h(Console))
+
+    function SidebarIcon() {
+      return h(
+        'svg',
+        { width: 16, height: 16, viewBox: '0 0 36 36', 'aria-hidden': true, style: { display: 'block', color: 'currentColor' } },
+        h('g', { fill: 'none', stroke: 'currentColor', strokeWidth: 2.6, strokeLinecap: 'round', strokeLinejoin: 'round' },
+          h('circle', { cx: 10, cy: 8.5, r: 3.4 }),
+          h('circle', { cx: 10, cy: 27.5, r: 3.4 }),
+          h('circle', { cx: 26, cy: 18, r: 3.4 }),
+          h('path', { d: 'M10 11.9v12.2' }),
+          h('path', { d: 'M13.2 10.6c6 1.4 9.4 3.8 9.4 7.4' }),
+        ),
+      )
+    }
+
+    function SettingsIcon() {
+      return h(
+        'svg',
+        { width: 16, height: 16, viewBox: '0 0 36 36', 'aria-hidden': true, style: { display: 'block', color: 'currentColor' } },
+        h('g', { fill: 'none', stroke: 'currentColor', strokeWidth: 2.6, strokeLinecap: 'round', strokeLinejoin: 'round' },
+          h('circle', { cx: 18, cy: 18, r: 8.5 }),
+          h('path', { d: 'M18 6.5v3.2M18 26.3v3.2M6.5 18h3.2M26.3 18h3.2M9.9 9.9l2.3 2.3M23.8 23.8l2.3 2.3M26.1 9.9l-2.3 2.3M12.2 23.8l-2.3 2.3' }),
+        ),
+      )
+    }
+
+    return {
+      inject: ['slots'],
+      apply(ctx) {
+        ctx.slots.inject('sidebar.panellist', () =>
+          ctx.slots.register({ name: 'sidebar.panellist', id: 'github-console', order: 31, label: 'GitHub 控制台' }, SidebarIcon),
+        )
+        ctx.slots.inject('main', () =>
+          ctx.slots.register({ name: 'main', key: 'github-console' }, Page),
+        )
+        ctx.slots.inject('settings.section', () =>
+          ctx.slots.register({ name: 'settings.section', id: 'github-console', order: 31, label: 'GitHub 控制台' }, Console),
+        )
+        ctx.slots.inject('settings.section.icon', () =>
+          ctx.slots.register({ name: 'settings.section.icon', id: 'github-console' }, SettingsIcon),
+        )
+      },
+    }
+  },
+})
