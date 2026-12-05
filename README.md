@@ -15,25 +15,28 @@ DSH 的 GitHub 插件：在你自己的账号下注册一个私有 GitHub App，
 
 体检通过后再点「发布」，向导只问三件事：**要发布的插件、发布到哪个账号、仓库名**（默认取 `package.json` 的名字）。分支、Release 说明、npm 发布都收在「高级设置」里。
 
-## 发布到 npm（在 GitHub Actions 里跑）
+## 发布到 npm（向导式，在 GitHub Actions 里跑）
 
-面板「发布 → 高级设置 → npm 发布」或工具 `plugin_npm_publish`：插件会写入 `.github/workflows/publish.yml`、用安装令牌触发 `workflow_dispatch`，并等这次运行结束回传结论与链接。**不保存任何 npm 令牌**。
+面板「发布 → 高级设置 → npm 发布」里点一次「检查状态」，插件会告诉你现在处在哪一步，并按步给按钮和可复制值：
 
-两条门槛，都属于 npm 侧的规定而不是插件：
+| 状态 | 面板显示 | 你要做的 |
+|---|---|---|
+| `needs-first-publish` | 「第一步：先在 npm 上发一次」+ 3 条步骤 | 建 npm granular token → 打开 Secrets 页面 → 新建 secret 名为 `NPM_TOKEN`（面板里有复制按钮）→ 回来点「生成 workflow 并触发发布」 |
+| `ready` | 「已就绪」+ 5 个待填值，每个带「复制」 | 到 npm 的 Trusted Publisher 页面填 Provider / 用户 / 仓库 / workflow 文件名 / 允许动作，填一次即可 |
+| `needs-workflow` | 提示缺 workflow | 点「生成 workflow 并触发发布」 |
 
-1. **首次发布不能用 OIDC**。npm 只允许给**已经存在**的包配置 Trusted Publisher，所以第一个版本必须手动发一次（`npm login && npm publish --access public`），或者给仓库加一个 `NPM_TOKEN` secret，让 workflow 用令牌发。
-2. 之后在 npmjs.com → 该包 → **Settings → Trusted Publisher → GitHub Actions** 填三样：GitHub 用户（`artbnjk`）、仓库名（`dsh-github-console`）、workflow 文件名（`publish.yml`），并勾上允许的动作 `npm publish`。配好之后每次触发都不需要任何密钥。
+为什么还要人工：npm 只允许给**已存在**的包配置 Trusted Publisher（[npm docs](https://docs.npmjs.com/trusted-publishers/)），而且这台机器没有 npm，所以首次发布走「GitHub Actions + NPM_TOKEN」这条路；之后一律 OIDC，不再需要任何密钥。
 
-包名必须是可发布的名字：本插件用的是 `dsh-github-console`（无 scope、无 `private: true`）。
+## 自建市场索引（一键接入）
 
-## 自建市场索引（format 1）
+「市场」页两步：
 
-`plugin_market_index` 生成 `market/index.json`（Git 源 + 当前提交，含图标、标题、描述、keywords、`engines.dsh`），提交进仓库后返回两个地址：
+1. **生成 / 更新市场索引** → 生成 format-1 的 `market/index.json` 提交进仓库（Git 源 + 当前提交，含图标、标题、描述、keywords、`engines.dsh`），并缓存一份在凭据服务里；
+2. **一键加入 DSH 市场源** → 直接调 `pluginMarket.setIndexes` 写入你的市场源列表，然后**立刻用市场服务回读一次**（`search`）当作自证：返回条目名与默认版本，说明 Discover 能读到。
 
-- **公开地址**：`https://raw.githubusercontent.com/<owner>/<repo>/main/market/index.json` —— 分享给别人用；
-- **本机地址**：`http://127.0.0.1:<DSH 端口>/github-console/market/index.json` —— 由插件直接提供（同源、免鉴权、图标也一起提供给 `/github-console/icon.svg`）。当 raw 或 CDN 在你的网络里不可达时用这个。
+给的地址是插件自己的同源路由 `http://127.0.0.1:<端口>/github-console/market/index.json`，图标同源提供在 `/github-console/icon.svg`。这样即使 `raw.githubusercontent.com` 或 CDN 在你的网络里不可达，本机也能装。分享给别人时用仓库里的公开地址。
 
-把任一地址加进 DSH 的插件市场源（设置 → 插件 → 发现/市场源），Discover 里就能看到它。索引**钉住生成时的提交**，所以顺序是：先发布 → 再刷新索引。
+注意：市场服务有 10 分钟缓存，刷新索引后要等缓存过期（或重启）才看到新版本号。
 
 ## 首次连接（三步）
 

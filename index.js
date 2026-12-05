@@ -21,7 +21,7 @@ import https from 'node:https'
 import { fileURLToPath } from 'node:url'
 import { promises as dnsPromises, Resolver } from 'node:dns'
 
-const PLUGIN_VERSION = '0.2.2'
+const PLUGIN_VERSION = '0.2.3'
 const APP_CRED = 'github-console/app'
 const INSTALL_CRED = 'github-console/install'
 const BRIDGE_CRED = 'github-console/bridge'
@@ -193,6 +193,7 @@ function normalizeConfig(raw) {
       typeof config.marketIndexPath === 'string' && config.marketIndexPath
         ? config.marketIndexPath
         : 'market/index.json',
+    npmUser: typeof config.npmUser === 'string' ? config.npmUser.trim() : '',
   }
 }
 
@@ -1696,7 +1697,8 @@ async function npmPublishState(gh, cfg, { owner, repo, dir }) {
       package: name ? `https://www.npmjs.com/package/${name}` : '',
       trustedPublisher: name ? `https://www.npmjs.com/package/${name}/access` : '',
       secrets: owner && repo ? `https://github.com/${owner}/${repo}/settings/secrets/actions/new` : '',
-      tokens: 'https://www.npmjs.com/settings/~tokens',
+      // /settings/~tokens is a 404; the token list lives under the npm user name.
+      tokens: cfg.npmUser ? `https://www.npmjs.com/settings/${cfg.npmUser}/tokens` : 'https://www.npmjs.com/settings/',
       workflow: owner && repo ? `https://github.com/${owner}/${repo}/blob/${cfg.publishBranch}/${workflowPath}` : '',
     },
     trustedPublisherValues: {
@@ -1709,17 +1711,25 @@ async function npmPublishState(gh, cfg, { owner, repo, dir }) {
     steps:
       phase === 'needs-first-publish'
         ? [
-            '这台机器没有 npm，所以用 GitHub Actions 发第一次：先建一个 npm granular token（Read and write，勾选 bypass 2FA）。',
-            `打开 Secrets 页面，新建 secret 名为 NPM_TOKEN，值粘贴刚才的 token。`,
-            '回到这里点「触发 npm 发布」，workflow 会用这个 secret 发出版本。',
+            'npm 网页右上角头像 → Access Tokens → Generate New Token → 选 Granular Access Token。',
+            'Permissions 选「Read and write (publish and stage)」；不要选 stage only（只能暂存，需要人工批准）。',
+            'Select Packages 选「All Packages」——它对当前和未来新建的包都生效，新包才发得出去。',
+            '勾 Bypass two-factor authentication（CI 里没人能输 OTP）。Allowed IP Ranges 留空即可。',
+            'Expiration 选 7–30 天（granular 最长 90 天），生成后立刻复制那串 token。',
+            `回到仓库的 Secrets 页面新建 secret，名字必须是 NPM_TOKEN，值粘贴刚才的 token。`,
+            '回来点「生成 workflow 并触发发布」，第一次发布成功后建议立刻撤销这个 token。',
           ]
         : phase === 'ready'
-          ? ['包已经在 npm 上：到 Trusted Publisher 按下面五个值填一次，之后就可以不再用 token。', '填完回到这里点「触发 npm 发布」。']
+          ? [
+              '包已经在 npm 上：打开该包的 Settings → Trusted Publisher，按下面五个值填一次。',
+              '填完回到这里点「生成 workflow 并触发发布」，之后不再需要任何 token。',
+            ]
           : ['先在 npm 上发一次这个包（本机没有 npm），或添加 NPM_TOKEN 后再触发。'],
   }
 }
 
-async function probeMarket(input, gh, cfg) {  const checkedAt = new Date().toISOString()
+async function probeMarket(input, gh, cfg) {
+  const checkedAt = new Date().toISOString()
   const results = []
   const push = (id, state, detail, extra = {}) => results.push({ id, state, detail, checkedAt, ...extra })
 
@@ -2854,11 +2864,15 @@ export function apply(ctx, rawConfig) {
         run,
         npmState: state,
         next:
-          run.conclusion === 'success'
-            ? 'npm 已发布，可到 npmjs.com 查看 provenance。'
-            : run.status === 'timeout'
-              ? `运行仍在进行，打开 run 页面查看：${run.url || ''}`
-              : '运行失败时看 run 日志：首次发布需要先手动发一次该版本，或在仓库 Secrets 里加 NPM_TOKEN。',
+          args.dryRun === true
+            ? run.conclusion === 'success'
+              ? 'dry-run 通过：真实发布前仍需跨过「首次发布」这一步（面板里按 npmState.steps 做）。'
+              : 'dry-run 未通过，看 run 日志。'
+            : run.conclusion === 'success'
+              ? 'npm 已发布，可到 npmjs.com 查看 provenance。'
+              : run.status === 'timeout'
+                ? `运行仍在进行，打开 run 页面查看：${run.url || ''}`
+                : '运行失败时看 run 日志：首次发布需要先手动发一次该版本，或在仓库 Secrets 里加 NPM_TOKEN。',
       }
     },
   })

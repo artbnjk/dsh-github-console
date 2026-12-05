@@ -993,13 +993,12 @@ window.__ModuleLoader__.load({
                     npmState && npmState.phase === 'needs-first-publish'
                       ? h('div', null,
                         h('p', { style: S.notice }, 'npm 不允许给「还不存在」的包配置免密钥发布，所以第一次要人工跨一次。按顺序做：'),
-                        h('ol', { style: { ...S.notice, paddingLeft: 20, margin: '4px 0' } },
-                          h('li', null, '在 npm 建一个 granular token（Read and write，可选 bypass 2FA）。'),
-                          h('li', null, '到仓库的 Secrets 页面新建 secret，名字必须是：', h(CopyValue, { value: 'NPM_TOKEN' })),
-                          h('li', null, '回到这里点「生成 workflow 并触发发布」。'),
+                        h('ol', { style: { ...S.notice, paddingLeft: 20, margin: '4px 0', lineHeight: 1.8 } },
+                          (npmState.steps || []).map((step, index) => h('li', { key: index }, step)),
                         ),
+                        h('p', { style: S.notice }, 'secret 的名字必须是：', h(CopyValue, { value: 'NPM_TOKEN' })),
                         npmState.urls && npmState.urls.tokens
-                          ? h('a', { href: npmState.urls.tokens, target: '_blank', rel: 'noreferrer', style: { fontSize: 12, color: 'var(--dsw-alias-brand-primary)' } }, '打开 npm token 页面')
+                          ? h('a', { href: npmState.urls.tokens, target: '_blank', rel: 'noreferrer', style: { fontSize: 12, color: 'var(--dsw-alias-brand-primary)' } }, '打开 npm Access Tokens 页面')
                           : null,
                       )
                       : null,
