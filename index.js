@@ -21,7 +21,7 @@ import https from 'node:https'
 import { fileURLToPath } from 'node:url'
 import { promises as dnsPromises, Resolver } from 'node:dns'
 
-const PLUGIN_VERSION = '0.2.4'
+const PLUGIN_VERSION = '0.2.5'
 const APP_CRED = 'github-console/app'
 const INSTALL_CRED = 'github-console/install'
 const BRIDGE_CRED = 'github-console/bridge'
@@ -1549,6 +1549,8 @@ jobs:
         with:
           node-version: '22'
           registry-url: 'https://registry.npmjs.org'
+      - name: Ensure npm supports trusted publishing (needs >= 11.5.1)
+        run: npm install -g npm@11 && npm --version
       - name: Show target
         run: node -e "const p=require('./package.json');console.log(p.name+'@'+p.version)"
       - name: Publish
@@ -1719,8 +1721,9 @@ async function npmPublishState(gh, cfg, { owner, repo, dir }) {
           ]
         : phase === 'ready'
           ? [
-              '包已经在 npm 上：打开该包的 Settings → Trusted Publisher，按下面五个值填一次。',
-              '填完回到这里点「生成 workflow 并触发发布」，之后不再需要任何 token。',
+              '包已经在 npm 上：打开该包的 Settings → Trusted Publisher，按下面五个值填一次（Provider 选 GitHub Actions）。',
+              '注意 48 小时窗口：配好信任后要在 48 小时内跑一次发布，否则要重新配置。',
+              '回到这里点「生成 workflow 并触发发布」。运行里会先把 npm 升到 11（可信发布要求 ≥ 11.5.1），再以 OIDC 身份发布，不再需要任何 token。',
             ]
           : ['先在 npm 上发一次这个包（本机没有 npm），或添加 NPM_TOKEN 后再触发。'],
     // Mirrors the real form field by field, so the user compares instead of guessing.
