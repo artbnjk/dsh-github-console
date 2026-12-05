@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: '@local/dsh-github-console',
+  id: 'dsh-github-console',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -216,6 +216,8 @@ window.__ModuleLoader__.load({
       const [probeName, setProbeName] = useState('')
       const [probeVersion, setProbeVersion] = useState('')
       const [probe, setProbe] = useState(null)
+      const [npmRun, setNpmRun] = useState(null)
+      const [marketIndex, setMarketIndex] = useState(null)
       const [reposLoaded, setReposLoaded] = useState(false)
       const [reposTotal, setReposTotal] = useState(0)
       const [setupUrl, setSetupUrl] = useState('')
@@ -491,8 +493,42 @@ window.__ModuleLoader__.load({
           : `https://github.com/organizations/${encodeURIComponent(targetOwner)}/repositories/new?name=${encodeURIComponent(repoTarget || 'my-plugin')}&visibility=private&description=${encodeURIComponent('DSH plugin')}`
         : ''
 
-      const runProbe = () => {
-        const [owner, repo] = targetRepoFull().split('/')
+      // npm publishing runs in GitHub Actions: the workflow file is the only
+      // thing written to the repo, and the token/IPC never leaves the runner.
+      const runNpmPublish = () => {
+        const owner = targetOwner
+        const repo = String(repoTarget).trim()
+        if (!owner || !repo) {
+          setError('先完成第 2 步并填好仓库名')
+          return
+        }
+        void run('npm', async () => {
+          const prepared = await api('npm/prepare', { dir: publishDir, owner, repo })
+          const ok =
+            typeof window === 'undefined' ||
+            window.confirm(`会在 ${owner}/${repo} 里写入 ${prepared.path}，然后触发一次 npm 发布（${prepared.package}）。继续？`)
+          if (!ok) return prepared
+          const dispatched = await api('npm/dispatch', { owner, repo })
+          setNpmRun(dispatched.run)
+          return dispatched
+        })
+      }
+
+      const makeMarketIndex = () => {
+        const owner = targetOwner
+        const repo = String(repoTarget).trim()
+        if (!owner || !repo) {
+          setError('先完成第 2 步并填好仓库名')
+          return
+        }
+        void run('index', async () => {
+          const data = await api('market/index', { dir: publishDir, owner, repo })
+          setMarketIndex(data)
+          return data
+        })
+      }
+
+      const runProbe = () => {        const [owner, repo] = targetRepoFull().split('/')
         if (!probeName.trim()) {
           setError('先填包名（package.json 的 name）')
           return
@@ -884,6 +920,19 @@ window.__ModuleLoader__.load({
                   h('label', { style: { display: 'block', margin: '10px 0 4px', fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, 'Release 说明（可留空）'),
                   h('textarea', { style: { ...S.input, minHeight: 70 }, value: publishNotes, onChange: (event) => setPublishNotes(event.target.value) }),
                   h('p', { style: S.notice }, `发布会在仓库上设置 ${status && status.publish ? status.publish.topic : 'dsh-plugin'} topic，供插件市场索引抓取。`),
+                  h('div', { style: { borderTop: '1px solid var(--dsw-alias-border-l1)', marginTop: 12, paddingTop: 10 } },
+                    h('strong', { style: { fontSize: 12 } }, 'npm 发布（在 GitHub Actions 里跑）'),
+                    h('p', { style: S.notice }, '会写入 .github/workflows/publish.yml 并触发一次运行；不保存任何 npm 令牌。首次发布前需要手动发一次该版本（npm 不允许给尚不存在的包配置 Trusted Publisher），或给仓库加 NPM_TOKEN secret。'),
+                    h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+                      h('button', { style: S.button, disabled: busy === 'npm' || !targetOwner, onClick: runNpmPublish }, busy === 'npm' ? '处理中…' : '生成 workflow 并触发发布'),
+                    ),
+                    npmRun
+                      ? h('p', { style: S.notice },
+                        `运行状态：${npmRun.status || 'unknown'}${npmRun.conclusion ? ` / ${npmRun.conclusion}` : ''}`,
+                        npmRun.url ? h('a', { href: npmRun.url, target: '_blank', rel: 'noreferrer', style: { marginLeft: 8, color: 'var(--dsw-alias-brand-primary)' } }, '打开 run') : null,
+                      )
+                      : null,
+                  ),
                 )
                 : null,
               h('p', { style: S.notice }, '发布会把目录里的文件提交到这个仓库，建一个 v<版本> 的 Release，并检查是否已被市场收录。不会执行 npm install 或仓库里的任何脚本；同一版本重跑不会产生第二个 Release。'),
@@ -920,6 +969,22 @@ window.__ModuleLoader__.load({
                 ),
               )
               : null,
+            h('div', { style: S.card },
+              h('strong', { style: { fontSize: 13 } }, '自建市场索引'),
+              h('p', { style: S.notice }, '在仓库里生成 format-1 的 market/index.json（Git 源 + 当前提交），你把自己的这个地址加进 DSH 插件市场源后，Discover 里就能直接看到并安装。'),
+              h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+                h('button', { style: S.button, disabled: busy === 'index' || !targetOwner, onClick: makeMarketIndex }, busy === 'index' ? '生成中…' : '生成 / 更新市场索引'),
+              ),
+              marketIndex
+                ? h('div', null,
+                  h('p', { style: S.notice }, '索引地址（加进 DSH 市场源）：',
+                    h('br'),
+                    h('span', { style: { color: 'var(--dsw-alias-brand-primary)', overflowWrap: 'anywhere' } }, marketIndex.url),
+                  ),
+                  h('p', { style: S.notice }, `安装标识：${marketIndex.installSpec}`),
+                )
+                : null,
+            ),
           )
           : null,
       )

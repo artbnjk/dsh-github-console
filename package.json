@@ -1,10 +1,23 @@
 {
-  "name": "@local/dsh-github-console",
-  "version": "0.1.3",
-  "private": true,
+  "name": "dsh-github-console",
+  "version": "0.2.0",
   "type": "module",
   "license": "MIT",
-  "description": "GitHub console for DeepSeek Harness: GitHub App sign-in, repository browsing, issues/pulls/CI, and one-click plugin publishing to GitHub with market checks",
+  "description": "GitHub console for DeepSeek Harness: GitHub App sign-in, repository browsing, issues/pulls/CI, plugin publishing with market checks, npm release via GitHub Actions, and a self-hosted market index",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "github",
+    "publish",
+    "market"
+  ],
+  "author": "artbnjk",
+  "homepage": "https://github.com/artbnjk/dsh-github-console#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/artbnjk/dsh-github-console.git"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

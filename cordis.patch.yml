@@ -1,6 +1,6 @@
 - insert:
     - id: github-console
-      name: '@local/dsh-github-console'
+      name: 'dsh-github-console'
       config:
         baseUrl: 'https://api.github.com'
         appName: ''

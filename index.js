@@ -20,7 +20,7 @@ import tls from 'node:tls'
 import https from 'node:https'
 import { promises as dnsPromises, Resolver } from 'node:dns'
 
-const PLUGIN_VERSION = '0.1.3'
+const PLUGIN_VERSION = '0.2.0'
 const APP_CRED = 'github-console/app'
 const INSTALL_CRED = 'github-console/install'
 const BRIDGE_CRED = 'github-console/bridge'
@@ -181,6 +181,15 @@ function normalizeConfig(raw) {
     caFile: typeof config.caFile === 'string' ? config.caFile.trim() : '',
     requestTimeoutMs:
       Number.isFinite(config.requestTimeoutMs) && config.requestTimeoutMs > 0 ? config.requestTimeoutMs : 20000,
+    // Publishing extras: the npm workflow lives in the repository, and the
+    // optional self-hosted market index is one JSON file next to the code.
+    npmWorkflow: typeof config.npmWorkflow === 'string' && config.npmWorkflow ? config.npmWorkflow : 'publish.yml',
+    npmPollSeconds:
+      Number.isFinite(config.npmPollSeconds) && config.npmPollSeconds > 0 ? config.npmPollSeconds : 90,
+    marketIndexPath:
+      typeof config.marketIndexPath === 'string' && config.marketIndexPath
+        ? config.marketIndexPath
+        : 'market/index.json',
   }
 }
 
@@ -1483,8 +1492,148 @@ async function createRelease(gh, owner, name, version, branch, notes) {
   return { skipped: false, tag, htmlUrl: release.html_url }
 }
 
-async function probeMarket(input, gh, cfg) {
-  const checkedAt = new Date().toISOString()
+const WORKFLOW_DIR = '.github/workflows'
+
+function publishWorkflowYaml() {
+  // npm cannot attach a trusted publisher to a package that does not exist yet,
+  // so this workflow also accepts an optional NPM_TOKEN secret for the very
+  // first publish; after that, OIDC needs no secret at all.
+  return `name: publish
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Run npm publish --dry-run'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+      - name: Show target
+        run: node -e "const p=require('./package.json');console.log(p.name+'@'+p.version)"
+      - name: Publish
+        run: npm publish --provenance --access public \${{ inputs.dry_run && '--dry-run' || '' }}
+        env:
+          NODE_AUTH_TOKEN: \${{ secrets.NPM_TOKEN }}
+`
+}
+
+async function repoFile(gh, owner, repo, filePath, ref) {
+  try {
+    return await gh.readFile(owner, repo, filePath, ref)
+  } catch (error) {
+    if (error.status === 404) return null
+    throw error
+  }
+}
+
+async function ensurePublishWorkflow(gh, owner, repo, branch, workflowFile) {
+  const filePath = `${WORKFLOW_DIR}/${workflowFile}`
+  const desired = publishWorkflowYaml()
+  const existing = await repoFile(gh, owner, repo, filePath, branch)
+  if (existing && String(existing.text).trim() === desired.trim()) {
+    return { path: filePath, changed: false }
+  }
+  await gh.writeFile(
+    owner,
+    repo,
+    filePath,
+    desired,
+    existing ? 'ci: update npm publish workflow' : 'ci: add npm publish workflow',
+    existing ? existing.sha : undefined,
+    branch,
+  )
+  return { path: filePath, changed: true }
+}
+
+async function dispatchWorkflow(gh, owner, repo, workflowFile, ref, inputs) {
+  const body = inputs && Object.keys(inputs).length ? { ref, inputs } : { ref }
+  await gh.call(
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/workflows/${encodeURIComponent(workflowFile)}/dispatches`,
+    { method: 'POST', body },
+  )
+}
+
+async function waitForWorkflowRun(gh, owner, repo, workflowFile, sinceMs, timeoutMs) {
+  const repoPath = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`
+  const deadline = Date.now() + timeoutMs
+  let last = null
+  while (Date.now() < deadline) {
+    const data = await gh
+      .call(`${repoPath}/actions/workflows/${encodeURIComponent(workflowFile)}/runs?event=workflow_dispatch&per_page=5`)
+      .catch(() => null)
+    const run = data && Array.isArray(data.workflow_runs) ? data.workflow_runs[0] : null
+    if (run && Date.parse(run.created_at) >= sinceMs - 15000) {
+      last = {
+        id: run.id,
+        status: run.status,
+        conclusion: run.conclusion || null,
+        url: run.html_url,
+        createdAt: run.created_at,
+      }
+      if (run.status === 'completed') return last
+    }
+    await new Promise((resolve) => setTimeout(resolve, 3000))
+  }
+  return last ? { ...last, status: 'timeout' } : { status: 'unknown', url: null }
+}
+
+function marketIndexDocument({ pkg, owner, repo, commit, entryTitle, entryDescription }) {
+  const repositoryUrl = `https://github.com/${owner}/${repo}`
+  const engines =
+    pkg.engines && typeof pkg.engines.dsh === 'string' && pkg.engines.dsh.trim() && !pkg.engines.dsh.startsWith('workspace:')
+      ? { dsh: pkg.engines.dsh.trim() }
+      : {}
+  const plugin = {
+    name: pkg.name,
+    title: entryTitle || pkg.name,
+    description: entryDescription || pkg.description || pkg.name,
+    // Resolved against the index URL, so the icon ships with the repository.
+    icon: '../icon.svg',
+    author: owner,
+    repository: { url: repositoryUrl },
+    metadata: {
+      keywords: Array.isArray(pkg.keywords) ? pkg.keywords.filter((item) => typeof item === 'string').slice(0, 20) : [],
+    },
+    versions: [
+      {
+        version: pkg.version,
+        publishTimestamp: Math.floor(Date.now() / 1000),
+        source: { type: 'git', url: repositoryUrl, commit },
+        engines,
+      },
+    ],
+  }
+  if (pkg.homepage && /^https?:\/\//.test(pkg.homepage)) plugin.homepage = pkg.homepage
+  return {
+    format: 1,
+    title: `${owner} DSH plugin index`,
+    description: 'Self-hosted DSH plugin index generated by the GitHub console.',
+    metadata: {},
+    plugins: [plugin],
+  }
+}
+
+async function readLocalPackage(dir) {
+  const raw = await fs.readFile(path.join(dir, 'package.json'), 'utf8')
+  const pkg = JSON.parse(raw)
+  if (!pkg.name || !pkg.version) throw new Error('package.json 缺少 name 或 version')
+  return pkg
+}
+
+async function probeMarket(input, gh, cfg) {  const checkedAt = new Date().toISOString()
   const results = []
   const push = (id, state, detail, extra = {}) => results.push({ id, state, detail, checkedAt, ...extra })
 
@@ -1925,6 +2074,57 @@ export function apply(ctx, rawConfig) {
     }
     if (route === 'POST /github-console/api/actions') {
       return sendJson(response, 200, await gh.listRuns(args.owner, args.name))
+    }
+    if (route === 'POST /github-console/api/npm/prepare') {
+      const pkg = await readLocalPackage(resolveDir(args.dir))
+      const branch = args.branch || cfg.publishBranch
+      const prepared = await ensurePublishWorkflow(gh, args.owner, args.repo, branch, cfg.npmWorkflow)
+      return sendJson(response, 200, {
+        ...prepared,
+        branch,
+        package: `${pkg.name}@${pkg.version}`,
+        hint:
+          '首次发布前：到 npmjs.com 手动发一次该版本（或给仓库加 NPM_TOKEN secret）；随后在包设置里把 Trusted Publisher 指向本仓库与本 workflow。',
+      })
+    }
+    if (route === 'POST /github-console/api/npm/dispatch') {
+      const since = Date.now()
+      await dispatchWorkflow(gh, args.owner, args.repo, cfg.npmWorkflow, args.branch || cfg.publishBranch, args.dryRun ? { dry_run: 'true' } : undefined)
+      const run = await waitForWorkflowRun(gh, args.owner, args.repo, cfg.npmWorkflow, since, cfg.npmPollSeconds * 1000)
+      return sendJson(response, 200, { run })
+    }
+    if (route === 'POST /github-console/api/market/index') {
+      const dir = resolveDir(args.dir)
+      const pkg = await readLocalPackage(dir)
+      const branch = args.branch || cfg.publishBranch
+      const repoPath = `/repos/${encodeURIComponent(args.owner)}/${encodeURIComponent(args.repo)}`
+      const ref = await gh.call(`${repoPath}/git/ref/heads/${encodeURIComponent(branch)}`)
+      const commit = ref.object ? ref.object.sha : ''
+      if (!commit) return sendJson(response, 400, { error: `读不到 ${branch} 的最新提交，请先发布一次` })
+      const doc = marketIndexDocument({
+        pkg,
+        owner: args.owner,
+        repo: args.repo,
+        commit,
+        entryTitle: args.title,
+        entryDescription: args.description,
+      })
+      const existing = await repoFile(gh, args.owner, args.repo, cfg.marketIndexPath, branch)
+      await gh.writeFile(
+        args.owner,
+        args.repo,
+        cfg.marketIndexPath,
+        JSON.stringify(doc, null, 2) + '\n',
+        `chore: update market index for v${pkg.version}`,
+        existing ? existing.sha : undefined,
+        branch,
+      )
+      return sendJson(response, 200, {
+        url: `https://raw.githubusercontent.com/${args.owner}/${args.repo}/${branch}/${cfg.marketIndexPath}`,
+        commit,
+        installSpec: `git+https://github.com/${args.owner}/${args.repo}.git#${commit}`,
+        index: doc,
+      })
     }
     if (route === 'POST /github-console/api/publish/preflight') {
       return sendJson(response, 200, await preflight(resolveDir(args.dir), gh, cfg))
@@ -2402,6 +2602,113 @@ export function apply(ctx, rawConfig) {
         steps: job.steps.map((item) => ({ id: item.id, title: item.title, state: item.state, detail: item.detail })),
         releaseUrl: job.releaseUrl || null,
         market: job.market ? job.market.summary : null,
+      }
+    },
+  })
+
+  register({
+    name: 'plugin_npm_publish',
+    description:
+      'Publish the plugin to npm through GitHub Actions. Writes (or updates) .github/workflows/publish.yml, dispatches it on the publish branch, and waits for the run to finish. Needs confirm: true. npm cannot attach a trusted publisher to a package that does not exist yet, so the very first version must be published once by hand (or with an NPM_TOKEN repository secret); every version after that runs tokenless over OIDC.',
+    parameters: {
+      type: 'object',
+      properties: {
+        dir: { type: 'string', description: 'Local plugin directory' },
+        owner: { type: 'string' },
+        repo: { type: 'string' },
+        branch: { type: 'string', description: 'Branch that dispatches the workflow; default the publish branch' },
+        dryRun: { type: 'boolean', description: 'Ask the workflow to run npm publish --dry-run' },
+        confirm: { type: 'boolean', description: 'Must be true' },
+      },
+      required: ['dir', 'owner', 'repo', 'confirm'],
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
+    async execute(args, exec) {
+      if (args.confirm !== true) throw new Error('触发 npm 发布需要确认：传 confirm: true')
+      const dir = resolveDir(args.dir, exec)
+      const pkg = await readLocalPackage(dir)
+      const branch = args.branch || cfg.publishBranch
+      const prepared = await ensurePublishWorkflow(gh, args.owner, args.repo, branch, cfg.npmWorkflow)
+      const since = Date.now()
+      await dispatchWorkflow(
+        gh,
+        args.owner,
+        args.repo,
+        cfg.npmWorkflow,
+        branch,
+        args.dryRun ? { dry_run: 'true' } : undefined,
+      )
+      const run = await waitForWorkflowRun(gh, args.owner, args.repo, cfg.npmWorkflow, since, cfg.npmPollSeconds * 1000)
+      return {
+        package: `${pkg.name}@${pkg.version}`,
+        workflow: prepared.path,
+        workflowChanged: prepared.changed,
+        branch,
+        dryRun: args.dryRun === true,
+        run,
+        next:
+          run.conclusion === 'success'
+            ? 'npm 已发布，可到 npmjs.com 查看 provenance。'
+            : run.status === 'timeout'
+              ? `运行仍在进行，打开 run 页面查看：${run.url || ''}`
+              : '运行失败时看 run 日志：首次发布需要先手动发一次该版本，或在仓库 Secrets 里加 NPM_TOKEN。',
+      }
+    },
+  })
+
+  register({
+    name: 'plugin_market_index',
+    description:
+      'Generate or refresh a self-hosted format-1 plugin market index for this repository and commit it (default market/index.json). Returns the raw URL to add to DSH plugin market sources, plus the commit-pinned install spec. The index pins the current branch head commit, so publish first and then refresh the index.',
+    parameters: {
+      type: 'object',
+      properties: {
+        dir: { type: 'string', description: 'Local plugin directory' },
+        owner: { type: 'string' },
+        repo: { type: 'string' },
+        branch: { type: 'string', description: 'Branch to pin; default the publish branch' },
+        title: { type: 'string', description: 'Display title for the entry; defaults to the package name' },
+        description: { type: 'string', description: 'Display description; defaults to package.json description' },
+      },
+      required: ['dir', 'owner', 'repo'],
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
+    async execute(args, exec) {
+      const dir = resolveDir(args.dir, exec)
+      const pkg = await readLocalPackage(dir)
+      const branch = args.branch || cfg.publishBranch
+      const repoPath = `/repos/${encodeURIComponent(args.owner)}/${encodeURIComponent(args.repo)}`
+      const ref = await gh.call(`${repoPath}/git/ref/heads/${encodeURIComponent(branch)}`)
+      const commit = ref.object ? ref.object.sha : ''
+      if (!commit) throw new Error(`读不到 ${branch} 的最新提交：请先发布一次`)
+      const doc = marketIndexDocument({
+        pkg,
+        owner: args.owner,
+        repo: args.repo,
+        commit,
+        entryTitle: args.title,
+        entryDescription: args.description,
+      })
+      const existing = await repoFile(gh, args.owner, args.repo, cfg.marketIndexPath, branch)
+      await gh.writeFile(
+        args.owner,
+        args.repo,
+        cfg.marketIndexPath,
+        JSON.stringify(doc, null, 2) + '\n',
+        `chore: update market index for v${pkg.version}`,
+        existing ? existing.sha : undefined,
+        branch,
+      )
+      return {
+        url: `https://raw.githubusercontent.com/${args.owner}/${args.repo}/${branch}/${cfg.marketIndexPath}`,
+        path: cfg.marketIndexPath,
+        commit,
+        version: pkg.version,
+        installSpec: `git+https://github.com/${args.owner}/${args.repo}.git#${commit}`,
+        next: '把 url 加进 DSH 的插件市场源（设置 → 插件 → 发现/市场源），即可在 Discover 里看到它',
+        index: doc,
       }
     },
   })
