@@ -143,6 +143,38 @@ window.__ModuleLoader__.load({
 
     const LEVEL_MARK = { pass: '✓', warn: '!', block: '✕', info: '·' }
     const PROBE_STATE = { listed: '已收录', absent: '未收录', unknown: '未知' }
+    const NPM_PHASE = {
+      'needs-first-publish': '第一步：先在 npm 上发一次',
+      'needs-workflow': '第二步：生成发布 workflow',
+      ready: '已就绪：可以走 OIDC 自动发布',
+    }
+
+    // Selecting the text is the fallback when the clipboard API is blocked.
+    function CopyValue({ value, label }) {
+      const [copied, setCopied] = useState(false)
+      return h(
+        'span',
+        { style: { display: 'inline-flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', margin: '2px 0' } },
+        label ? h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, label) : null,
+        h('code', { style: { fontSize: 12, background: 'var(--dsw-alias-bg-layer-2)', padding: '1px 6px', borderRadius: 4, overflowWrap: 'anywhere' } }, value),
+        h(
+          'button',
+          {
+            style: { ...S.button, padding: '1px 8px', fontSize: 11 },
+            onClick: async () => {
+              try {
+                await navigator.clipboard.writeText(value)
+                setCopied(true)
+                setTimeout(() => setCopied(false), 1500)
+              } catch {
+                setCopied(false)
+              }
+            },
+          },
+          copied ? '已复制' : '复制',
+        ),
+      )
+    }
 
     function PreflightView({ report }) {
       if (!report) return null
@@ -217,7 +249,9 @@ window.__ModuleLoader__.load({
       const [probeVersion, setProbeVersion] = useState('')
       const [probe, setProbe] = useState(null)
       const [npmRun, setNpmRun] = useState(null)
+      const [npmState, setNpmState] = useState(null)
       const [marketIndex, setMarketIndex] = useState(null)
+      const [marketAttach, setMarketAttach] = useState(null)
       const [reposLoaded, setReposLoaded] = useState(false)
       const [reposTotal, setReposTotal] = useState(0)
       const [setupUrl, setSetupUrl] = useState('')
@@ -514,8 +548,29 @@ window.__ModuleLoader__.load({
         })
       }
 
-      const makeMarketIndex = () => {
+      const loadNpmState = () => {
         const owner = targetOwner
+        const repo = String(repoTarget).trim()
+        if (!owner || !repo) {
+          setError('先完成第 2 步并填好仓库名')
+          return
+        }
+        void run('npmstate', async () => {
+          const state = await api('npm/status', { dir: publishDir, owner, repo })
+          setNpmState(state)
+          return state
+        })
+      }
+
+      const attachMarket = () => {
+        void run('attach', async () => {
+          const result = await api('market/attach', {})
+          setMarketAttach(result)
+          return result
+        })
+      }
+
+      const makeMarketIndex = () => {        const owner = targetOwner
         const repo = String(repoTarget).trim()
         if (!owner || !repo) {
           setError('先完成第 2 步并填好仓库名')
@@ -921,11 +976,48 @@ window.__ModuleLoader__.load({
                   h('textarea', { style: { ...S.input, minHeight: 70 }, value: publishNotes, onChange: (event) => setPublishNotes(event.target.value) }),
                   h('p', { style: S.notice }, `发布会在仓库上设置 ${status && status.publish ? status.publish.topic : 'dsh-plugin'} topic，供插件市场索引抓取。`),
                   h('div', { style: { borderTop: '1px solid var(--dsw-alias-border-l1)', marginTop: 12, paddingTop: 10 } },
-                    h('strong', { style: { fontSize: 12 } }, 'npm 发布（在 GitHub Actions 里跑）'),
-                    h('p', { style: S.notice }, '会写入 .github/workflows/publish.yml 并触发一次运行；不保存任何 npm 令牌。首次发布前需要手动发一次该版本（npm 不允许给尚不存在的包配置 Trusted Publisher），或给仓库加 NPM_TOKEN secret。'),
-                    h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
-                      h('button', { style: S.button, disabled: busy === 'npm' || !targetOwner, onClick: runNpmPublish }, busy === 'npm' ? '处理中…' : '生成 workflow 并触发发布'),
+                    h('div', { style: { ...S.line, justifyContent: 'space-between' } },
+                      h('strong', { style: { fontSize: 12 } }, 'npm 发布（在 GitHub Actions 里跑）'),
+                      npmState ? h('span', { style: S.badge(npmState.phase === 'ready') }, NPM_PHASE[npmState.phase] || npmState.phase) : null,
                     ),
+                    h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 } },
+                      h('button', { style: S.button, disabled: busy === 'npmstate' || !targetOwner, onClick: loadNpmState }, busy === 'npmstate' ? '检查中…' : '检查状态'),
+                      h('button', { style: S.button, disabled: busy === 'npm' || !targetOwner, onClick: runNpmPublish }, busy === 'npm' ? '处理中…' : '生成 workflow 并触发发布'),
+                      npmState && npmState.urls && npmState.urls.secrets
+                        ? h('a', { href: npmState.urls.secrets, target: '_blank', rel: 'noreferrer', style: { ...S.button, textDecoration: 'none', display: 'inline-block' } }, '打开 Secrets 页面')
+                        : null,
+                      npmState && npmState.urls && npmState.urls.trustedPublisher
+                        ? h('a', { href: npmState.urls.trustedPublisher, target: '_blank', rel: 'noreferrer', style: { ...S.button, textDecoration: 'none', display: 'inline-block' } }, '打开 Trusted Publisher')
+                        : null,
+                    ),
+                    npmState && npmState.phase === 'needs-first-publish'
+                      ? h('div', null,
+                        h('p', { style: S.notice }, 'npm 不允许给「还不存在」的包配置免密钥发布，所以第一次要人工跨一次。按顺序做：'),
+                        h('ol', { style: { ...S.notice, paddingLeft: 20, margin: '4px 0' } },
+                          h('li', null, '在 npm 建一个 granular token（Read and write，可选 bypass 2FA）。'),
+                          h('li', null, '到仓库的 Secrets 页面新建 secret，名字必须是：', h(CopyValue, { value: 'NPM_TOKEN' })),
+                          h('li', null, '回到这里点「生成 workflow 并触发发布」。'),
+                        ),
+                        npmState.urls && npmState.urls.tokens
+                          ? h('a', { href: npmState.urls.tokens, target: '_blank', rel: 'noreferrer', style: { fontSize: 12, color: 'var(--dsw-alias-brand-primary)' } }, '打开 npm token 页面')
+                          : null,
+                      )
+                      : null,
+                    npmState && npmState.phase === 'ready'
+                      ? h('div', null,
+                        h('p', { style: S.notice }, '包已在 npm 上。把这些值填进 Trusted Publisher（填一次，以后不需要任何 token）：'),
+                        h('div', null,
+                          h(CopyValue, { label: 'Provider', value: npmState.trustedPublisherValues.provider }),
+                          h(CopyValue, { label: 'Organization/user', value: npmState.trustedPublisherValues.userOrOrg }),
+                          h(CopyValue, { label: 'Repository', value: npmState.trustedPublisherValues.repository }),
+                          h(CopyValue, { label: 'Workflow filename', value: npmState.trustedPublisherValues.workflowFile }),
+                          h(CopyValue, { label: 'Allowed action', value: npmState.trustedPublisherValues.allowedAction }),
+                        ),
+                      )
+                      : null,
+                    npmState && npmState.phase === 'needs-workflow'
+                      ? h('p', { style: S.notice }, '包已在 npm 上，但仓库里还没有发布 workflow：点上面的「生成 workflow 并触发发布」即可。')
+                      : null,
                     npmRun
                       ? h('p', { style: S.notice },
                         `运行状态：${npmRun.status || 'unknown'}${npmRun.conclusion ? ` / ${npmRun.conclusion}` : ''}`,
@@ -974,7 +1066,17 @@ window.__ModuleLoader__.load({
               h('p', { style: S.notice }, '在仓库里生成 format-1 的 market/index.json（Git 源 + 当前提交），你把自己的这个地址加进 DSH 插件市场源后，Discover 里就能直接看到并安装。'),
               h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
                 h('button', { style: S.button, disabled: busy === 'index' || !targetOwner, onClick: makeMarketIndex }, busy === 'index' ? '生成中…' : '生成 / 更新市场索引'),
+                h('button', { style: S.primary, disabled: busy === 'attach', onClick: attachMarket }, busy === 'attach' ? '写入中…' : '一键加入 DSH 市场源'),
               ),
+              marketAttach
+                ? marketAttach.attached
+                  ? h('p', { style: S.notice }, `已加入市场源：${marketAttach.url}${marketAttach.added ? '' : '（原本已在列表里）'}。打开设置 → 插件 → 发现即可看到。`)
+                  : h('div', null,
+                    h('p', { style: S.warn }, marketAttach.reason || '没能自动写入市场源'),
+                    marketAttach.url ? h(CopyValue, { label: '手动添加这个地址：', value: marketAttach.url }) : null,
+                    marketAttach.manual ? h('p', { style: S.notice }, marketAttach.manual) : null,
+                  )
+                : null,
               marketIndex
                 ? h('div', null,
                   h('p', { style: S.notice }, '本机可用地址（raw / CDN 在你的网络里不通时用这个，加进 DSH 市场源）：',

@@ -21,7 +21,7 @@ import https from 'node:https'
 import { fileURLToPath } from 'node:url'
 import { promises as dnsPromises, Resolver } from 'node:dns'
 
-const PLUGIN_VERSION = '0.2.1'
+const PLUGIN_VERSION = '0.2.2'
 const APP_CRED = 'github-console/app'
 const INSTALL_CRED = 'github-console/install'
 const BRIDGE_CRED = 'github-console/bridge'
@@ -179,7 +179,7 @@ function normalizeConfig(raw) {
       : [7897, 7890, 1080, 10808, 10809, 2080, 8888],
     dnsServers: Array.isArray(config.dnsServers)
       ? config.dnsServers.filter((server) => typeof server === 'string' && server)
-      : ['223.5.5.5', '119.29.29.29'],
+      : ['223.5.5.5', '119.29.29.29', '114.114.114.114'],
     bypassHosts: config.bypassHosts !== false,
     caFile: typeof config.caFile === 'string' ? config.caFile.trim() : '',
     requestTimeoutMs:
@@ -234,17 +234,28 @@ function readUntil(socket, separator, timeoutMs) {
  * with their own CA, which Node does not trust; skipping hosts sidesteps both.
  */
 function makeBypassLookup(servers) {
-  const resolver = new Resolver({ timeout: 3000, tries: 2 })
+  const resolver = new Resolver({ timeout: 4000, tries: 3 })
   try {
     resolver.setServers(servers)
   } catch {
     /* keep default servers */
   }
+  // One publish writes ~10 blobs; resolving the host for every request both
+  // wastes time and multiplies the chance of a transient DNS timeout.
+  const cache = new Map()
+  const ttlMs = 5 * 60 * 1000
   return (hostname, options, callback) => {
     const wantAll = Boolean(options && options.all)
     const settle = (list) => {
+      cache.set(hostname, { list, at: Date.now() })
       if (wantAll) callback(null, list.map((address) => ({ address, family: net.isIP(address) })))
       else callback(null, list[0], net.isIP(list[0]))
+    }
+    const cached = cache.get(hostname)
+    if (cached && cached.list.length && Date.now() - cached.at < ttlMs) {
+      if (wantAll) callback(null, cached.list.map((address) => ({ address, family: net.isIP(address) })))
+      else callback(null, cached.list[0], net.isIP(cached.list[0]))
+      return
     }
     resolver.resolve4(hostname, (error4, list4) => {
       if (!error4 && list4 && list4.length) return settle(list4)
@@ -428,29 +439,40 @@ function createTransport(cfg) {
   }
 
   async function request(url, options = {}) {
-    const proxy = await detectProxy()
-    const routes = routesFor(proxy)
     const failures = []
-    for (const route of routes) {
-      try {
-        const response = await requestViaRoute(route, url, options)
-        state.preferred = route.id
-        state.lastRoute = route.id
-        state.lastError = ''
-        state.attempts = [{ route: route.id, ok: true }]
-        return response
-      } catch (failure) {
-        const described = describeFetchFailure(failure)
-        failures.push({ route: route.id, error: described.codes.join('/') || errorMessage(failure) })
-        state.lastError = `${route.id}: ${failures[failures.length - 1].error}`
+    // One transient timeout must not fail a publish: retry the whole route set
+    // a couple of times, re-probing the proxy so one that just came up is seen.
+    const backoff = [0, 800, 2500]
+    for (let round = 0; round < backoff.length; round++) {
+      if (backoff[round]) await new Promise((resolve) => setTimeout(resolve, backoff[round]))
+      const proxy = await detectProxy(round > 0)
+      const routes = routesFor(proxy)
+      for (const route of routes) {
+        try {
+          const response = await requestViaRoute(route, url, options)
+          state.preferred = route.id
+          state.lastRoute = route.id
+          state.lastError = ''
+          state.attempts = [{ route: route.id, ok: true, round }]
+          return response
+        } catch (failure) {
+          const described = describeFetchFailure(failure)
+          const detail = described.codes.join('/') || errorMessage(failure)
+          if (!failures.some((item) => item.route === route.id)) failures.push({ route: route.id, error: detail })
+          state.lastError = `${route.id}: ${detail}`
+        }
       }
+      // Forget the remembered route so the retry re-evaluates the order.
+      state.preferred = ''
     }
     state.attempts = failures.map((item) => ({ route: item.route, ok: false, error: item.error }))
-    const first = failures[0]
     const hint = await proxyHint(failures)
-    throw new GhError(0, 'NETWORK', `所有线路都失败（${failures.map((item) => `${item.route}=${item.error}`).join('；')}）${hint}`, {
-      failures,
-    })
+    throw new GhError(
+      0,
+      'NETWORK',
+      `所有线路都失败（${failures.map((item) => `${item.route}=${item.error}`).join('；')}）${hint}`,
+      { failures },
+    )
   }
 
   async function proxyHint(failures) {
@@ -1638,6 +1660,65 @@ async function readLocalPackage(dir) {
   return pkg
 }
 
+async function npmPublishState(gh, cfg, { owner, repo, dir }) {
+  // The registry answers whether a first publish is still needed; the workflow
+  // file tells whether the automation is already in the repository.
+  let pkg = null
+  try {
+    pkg = await readLocalPackage(dir)
+  } catch {
+    pkg = null
+  }
+  const name = pkg ? pkg.name : ''
+  let exists = null
+  if (name) {
+    try {
+      const response = await fetch(`https://registry.npmjs.org/${encodeURIComponent(name)}`, {
+        headers: { 'User-Agent': `dsh-github-console/${PLUGIN_VERSION}` },
+      })
+      exists = response.status === 200
+    } catch {
+      exists = null
+    }
+  }
+  const workflowPath = `${WORKFLOW_DIR}/${cfg.npmWorkflow}`
+  const workflow = owner && repo ? await repoFile(gh, owner, repo, workflowPath, cfg.publishBranch).catch(() => null) : null
+  const workflowPresent = Boolean(workflow)
+  const phase = !name ? 'unknown' : exists === true ? (workflowPresent ? 'ready' : 'needs-workflow') : 'needs-first-publish'
+  return {
+    name,
+    version: pkg ? pkg.version : '',
+    registryHasPackage: exists,
+    workflowPath,
+    workflowPresent,
+    phase,
+    urls: {
+      package: name ? `https://www.npmjs.com/package/${name}` : '',
+      trustedPublisher: name ? `https://www.npmjs.com/package/${name}/access` : '',
+      secrets: owner && repo ? `https://github.com/${owner}/${repo}/settings/secrets/actions/new` : '',
+      tokens: 'https://www.npmjs.com/settings/~tokens',
+      workflow: owner && repo ? `https://github.com/${owner}/${repo}/blob/${cfg.publishBranch}/${workflowPath}` : '',
+    },
+    trustedPublisherValues: {
+      provider: 'GitHub Actions',
+      userOrOrg: owner || '',
+      repository: repo || '',
+      workflowFile: cfg.npmWorkflow,
+      allowedAction: 'npm publish',
+    },
+    steps:
+      phase === 'needs-first-publish'
+        ? [
+            '这台机器没有 npm，所以用 GitHub Actions 发第一次：先建一个 npm granular token（Read and write，勾选 bypass 2FA）。',
+            `打开 Secrets 页面，新建 secret 名为 NPM_TOKEN，值粘贴刚才的 token。`,
+            '回到这里点「触发 npm 发布」，workflow 会用这个 secret 发出版本。',
+          ]
+        : phase === 'ready'
+          ? ['包已经在 npm 上：到 Trusted Publisher 按下面五个值填一次，之后就可以不再用 token。', '填完回到这里点「触发 npm 发布」。']
+          : ['先在 npm 上发一次这个包（本机没有 npm），或添加 NPM_TOKEN 后再触发。'],
+  }
+}
+
 async function probeMarket(input, gh, cfg) {  const checkedAt = new Date().toISOString()
   const results = []
   const push = (id, state, detail, extra = {}) => results.push({ id, state, detail, checkedAt, ...extra })
@@ -2020,6 +2101,74 @@ export function apply(ctx, rawConfig) {
     }
   }
 
+  // One click instead of "Settings → Plugins → market sources → paste": the
+  // plugin-market service owns that list, and it is reachable from the Host.
+  function webOrigin() {
+    const webServer = ctx.get('webServer')
+    if (webServer && typeof webServer.getOrigin === 'function') {
+      try {
+        return String(webServer.getOrigin()).replace(/\/+$/, '')
+      } catch {
+        /* not bound yet */
+      }
+    }
+    return String(process.env.DSH_WEB_URL || '').replace(/\/+$/, '')
+  }
+
+  async function attachIndexToMarket(input = {}) {
+    const record = await gh.readRecord(INDEX_CRED).catch(() => undefined)
+    if (!record || typeof record.body !== 'string') {
+      return { attached: false, reason: '还没有生成市场索引：先在「市场」页点「生成 / 更新市场索引」' }
+    }
+    const origin = webOrigin()
+    const url = input.url || (origin ? `${origin}${PREFIX}/market/index.json` : '')
+    if (!url) {
+      return { attached: false, reason: '拿不到本机 web 地址：请在参数里明确传 url' }
+    }
+    const service = ctx.get('pluginMarket')
+    if (!service || typeof service.setIndexes !== 'function') {
+      return {
+        attached: false,
+        url,
+        reason: '当前 profile 没有挂载 plugin-market 服务（官方市场 bundle 未启用），无法自动写入市场源',
+        manual: '设置 → 插件 → 发现 / 市场源 → 粘贴上面这个地址',
+      }
+    }
+    try {
+      const before = typeof service.listIndexes === 'function' ? await service.listIndexes() : []
+      const urls = before
+        .map((item) => (typeof item === 'string' ? item : item && item.url))
+        .filter((item) => typeof item === 'string' && item)
+      if (!urls.includes(url)) urls.push(url)
+      await service.setIndexes(urls)
+      const after = typeof service.listIndexes === 'function' ? await service.listIndexes() : urls
+      // Read it back through the market service itself: this is what Discover
+      // does, so a successful search proves the index is readable end to end.
+      let verification = null
+      if (typeof service.search === 'function') {
+        try {
+          const page = await service.search(url, { sort: { kind: 'index' }, offset: 0, limit: 5 })
+          const entries = page && Array.isArray(page.entries) ? page.entries : []
+          verification = {
+            ok: true,
+            total: page && typeof page.total === 'number' ? page.total : entries.length,
+            indexTitle: page ? page.title : null,
+            entries: entries.map((item) => ({
+              name: item.name,
+              defaultVersion: item.defaultVersion || null,
+              status: item.installation ? item.installation.status : null,
+            })),
+          }
+        } catch (failure) {
+          verification = { ok: false, reason: errorMessage(failure) }
+        }
+      }
+      return { attached: true, url, added: !before.some((item) => (item && item.url) === url), indexes: after, verification }
+    } catch (failure) {
+      return { attached: false, url, reason: errorMessage(failure), manual: '设置 → 插件 → 发现 / 市场源 → 粘贴上面这个地址' }
+    }
+  }
+
   async function dispatchApi(request, response, url, body) {
     const route = `${request.method} ${url.pathname}`
     const args = body && typeof body === 'object' ? body : {}
@@ -2079,6 +2228,24 @@ export function apply(ctx, rawConfig) {
     }
     if (route === 'POST /github-console/api/actions') {
       return sendJson(response, 200, await gh.listRuns(args.owner, args.name))
+    }
+    if (route === 'POST /github-console/api/npm/status') {
+      return sendJson(
+        response,
+        200,
+        await npmPublishState(gh, cfg, {
+          owner: args.owner,
+          repo: args.repo,
+          dir: resolveDir(args.dir),
+        }),
+      )
+    }
+    if (route === 'POST /github-console/api/market/attach') {
+      return sendJson(
+        response,
+        200,
+        await attachIndexToMarket({ url: args.url || `${requestOrigin(request)}${PREFIX}/market/index.json` }),
+      )
     }
     if (route === 'POST /github-console/api/npm/prepare') {
       const pkg = await readLocalPackage(resolveDir(args.dir))
@@ -2677,6 +2844,7 @@ export function apply(ctx, rawConfig) {
         args.dryRun ? { dry_run: 'true' } : undefined,
       )
       const run = await waitForWorkflowRun(gh, args.owner, args.repo, cfg.npmWorkflow, since, cfg.npmPollSeconds * 1000)
+      const state = await npmPublishState(gh, cfg, { owner: args.owner, repo: args.repo, dir }).catch(() => null)
       return {
         package: `${pkg.name}@${pkg.version}`,
         workflow: prepared.path,
@@ -2684,6 +2852,7 @@ export function apply(ctx, rawConfig) {
         branch,
         dryRun: args.dryRun === true,
         run,
+        npmState: state,
         next:
           run.conclusion === 'success'
             ? 'npm 已发布，可到 npmjs.com 查看 provenance。'
@@ -2752,6 +2921,26 @@ export function apply(ctx, rawConfig) {
         next: '把 url 加进 DSH 的插件市场源（设置 → 插件 → 发现/市场源），即可在 Discover 里看到它',
         index: doc,
       }
+    },
+  })
+
+  register({
+    name: 'plugin_market_attach',
+    description:
+      'Add this plugin\'s own market index to the DSH plugin market sources with one call, by writing the plugin-market index list. Falls back to instructions when the profile has no plugin-market service mounted. Generate the index first with plugin_market_index.',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: {
+          type: 'string',
+          description: 'Index URL to attach; defaults to the local route of this DSH instance',
+        },
+      },
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
+    async execute(args) {
+      return attachIndexToMarket({ url: args.url })
     },
   })
 
