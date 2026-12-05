@@ -996,9 +996,23 @@ window.__ModuleLoader__.load({
                         h('ol', { style: { ...S.notice, paddingLeft: 20, margin: '4px 0', lineHeight: 1.8 } },
                           (npmState.steps || []).map((step, index) => h('li', { key: index }, step)),
                         ),
+                        npmState.fields && npmState.fields.length
+                          ? h('div', { style: { border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 8, marginTop: 8, overflow: 'hidden' } },
+                            h('div', { style: { padding: '5px 10px', fontSize: 11, color: 'var(--dsw-alias-label-secondary)', background: 'var(--dsw-alias-bg-layer-2)' } }, 'npm 表单对照表（按顺序从上往下核一遍）'),
+                            npmState.fields.map((field, index) =>
+                              h('div', { key: index, style: { display: 'grid', gridTemplateColumns: '1.05fr 1fr', gap: 8, padding: '5px 10px', fontSize: 12, borderTop: '1px solid var(--dsw-alias-border-l1)' } },
+                                h('span', { style: { color: 'var(--dsw-alias-label-secondary)' } }, field.label),
+                                h('span', null,
+                                  field.label === 'Token name' ? h(CopyValue, { value: field.value }) : field.value,
+                                  field.note ? h('span', { style: { color: 'var(--dsw-alias-label-secondary)', marginLeft: 6 } }, `· ${field.note}`) : null,
+                                ),
+                              ),
+                            ),
+                          )
+                          : null,
                         h('p', { style: S.notice }, 'secret 的名字必须是：', h(CopyValue, { value: 'NPM_TOKEN' })),
                         npmState.urls && npmState.urls.tokens
-                          ? h('a', { href: npmState.urls.tokens, target: '_blank', rel: 'noreferrer', style: { fontSize: 12, color: 'var(--dsw-alias-brand-primary)' } }, '打开 npm Access Tokens 页面')
+                          ? h('a', { href: npmState.urls.tokens, target: '_blank', rel: 'noreferrer', style: { fontSize: 12, color: 'var(--dsw-alias-brand-primary)' } }, '打开 npm 建 token 页面（已带你的用户名）')
                           : null,
                       )
                       : null,

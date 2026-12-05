@@ -21,7 +21,7 @@ import https from 'node:https'
 import { fileURLToPath } from 'node:url'
 import { promises as dnsPromises, Resolver } from 'node:dns'
 
-const PLUGIN_VERSION = '0.2.3'
+const PLUGIN_VERSION = '0.2.4'
 const APP_CRED = 'github-console/app'
 const INSTALL_CRED = 'github-console/install'
 const BRIDGE_CRED = 'github-console/bridge'
@@ -1711,13 +1711,11 @@ async function npmPublishState(gh, cfg, { owner, repo, dir }) {
     steps:
       phase === 'needs-first-publish'
         ? [
-            'npm 网页右上角头像 → Access Tokens → Generate New Token → 选 Granular Access Token。',
-            'Permissions 选「Read and write (publish and stage)」；不要选 stage only（只能暂存，需要人工批准）。',
-            'Select Packages 选「All Packages」——它对当前和未来新建的包都生效，新包才发得出去。',
-            '勾 Bypass two-factor authentication（CI 里没人能输 OTP）。Allowed IP Ranges 留空即可。',
-            'Expiration 选 7–30 天（granular 最长 90 天），生成后立刻复制那串 token。',
-            `回到仓库的 Secrets 页面新建 secret，名字必须是 NPM_TOKEN，值粘贴刚才的 token。`,
-            '回来点「生成 workflow 并触发发布」，第一次发布成功后建议立刻撤销这个 token。',
+            '打开下面的 npm 链接，Token name 填 dsh-github-console-ci（唯一的必填项）。',
+            '勾上 Bypass two-factor authentication (2FA)——这是第二处需要你点的。',
+            '其余保持默认（下表），点 Generate token 后立刻复制。',
+            '打开 GitHub 的 Secrets 页面，Name 用 NPM_TOKEN，值粘贴 token，Add secret。',
+            '回到这里点「生成 workflow 并触发发布」。',
           ]
         : phase === 'ready'
           ? [
@@ -1725,6 +1723,17 @@ async function npmPublishState(gh, cfg, { owner, repo, dir }) {
               '填完回到这里点「生成 workflow 并触发发布」，之后不再需要任何 token。',
             ]
           : ['先在 npm 上发一次这个包（本机没有 npm），或添加 NPM_TOKEN 后再触发。'],
+    // Mirrors the real form field by field, so the user compares instead of guessing.
+    fields: [
+      { label: 'Token name', value: 'dsh-github-console-ci', note: '必填，只有这里需要你输入' },
+      { label: 'Description', value: '（可留空）', note: '' },
+      { label: 'Bypass two-factor authentication (2FA)', value: '勾上', note: '第二处需要你点的：CI 里没人能输 OTP' },
+      { label: 'Allowed IP ranges', value: '留空', note: 'Actions 出口 IP 不固定' },
+      { label: 'Permissions', value: 'Read and write (publish and stage)', note: '不要选 stage only' },
+      { label: 'Select packages', value: 'All packages', note: '新包还不存在，只有它能覆盖未来创建的包' },
+      { label: 'Organizations → Permissions', value: 'No access', note: '' },
+      { label: 'Expiration Date', value: '7 days（默认）', note: '最长 90 天；发完就撤销' },
+    ],
   }
 }
 

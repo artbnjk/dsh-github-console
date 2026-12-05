@@ -14,4 +14,4 @@
         bypassHosts: true
         caFile: ''
         requestTimeoutMs: 20000
-        npmUser: ''
+        npmUser: 'artbnjk'
