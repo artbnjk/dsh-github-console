@@ -1,19 +1,39 @@
-# GitHub 控制台（@local/dsh-github-console）
+# GitHub 控制台（dsh-github-console）
 
-DSH 的 GitHub 插件：在你自己的账号下注册一个私有 GitHub App，然后用左侧栏面板或 Agent 工具完成仓库浏览、文件读写、Issue / PR / Actions 查看，以及把本地插件发布到 GitHub 并回查市场。
+DSH 的 GitHub 插件：在你自己的账号下注册一个私有 GitHub App，然后用左侧栏面板或 Agent 工具完成仓库浏览、文件读写、Issue / PR / Actions 查看，把本地插件发布到 GitHub，并在 GitHub Actions 里发 npm、生成自建市场索引。
 
 ## 装在哪
 
 - 左侧栏「**GitHub 控制台**」页签 → 主面板（状态 / 仓库 / 收件箱 / 发布 / 市场）
 - 设置页同名分区 → 同一个面板
 - 仓库页可以打开文件、点「编辑」直接提交到默认分支（带 sha 冲突保护，不自动开 PR）
-- Agent 工具：`plugin_discover`、`gh_status`、`gh_auth`、`gh_repos`、`gh_tree`、`gh_file_read`、`gh_file_write`、`gh_issues`、`gh_issue_create`、`gh_issue_comment`、`gh_pulls`、`gh_pull_create`、`gh_pull_merge`、`gh_actions`、`gh_actions_rerun`、`plugin_preflight`、`plugin_publish`、`plugin_publish_status`、`plugin_market_probe`
+- Agent 工具（21 个）：`plugin_discover`、`gh_status`、`gh_auth`、`gh_repos`、`gh_tree`、`gh_file_read`、`gh_file_write`、`gh_issues`、`gh_issue_create`、`gh_issue_comment`、`gh_pulls`、`gh_pull_create`、`gh_pull_merge`、`gh_actions`、`gh_actions_rerun`、`plugin_preflight`、`plugin_publish`、`plugin_publish_status`、`plugin_npm_publish`、`plugin_market_index`、`plugin_market_probe`
 
 ## 第一次打开：不需要先登录
 
-面板顶部会扫描你的工作区（`workspaceRegistry` 里登记的项目目录），列出所有声明了 `dsh.bundle.patch` 的插件，点「体检」直接出报告——**扫描与体检都只读本地文件，不上传、不需要 GitHub 账号**。没扫到就在卡片里填一个父目录再扫。
+面板顶部会扫描你的工作区（`workspaceRegistry` 里登记的项目目录），列出所有声明了 `dsh.bundle.patch` 的插件，点「体检」直接出报告——**扫描与体检只读本地文件，不上传、不需要 GitHub 账号**。没扫到就在卡片里填一个父目录再扫。
 
-体检通过后再点「发布」，向导只问三件事：**要发布的插件、发布到哪个账号、仓库名**（默认取 `package.json` 的名字）。分支、Release 说明收在「高级设置」里。
+体检通过后再点「发布」，向导只问三件事：**要发布的插件、发布到哪个账号、仓库名**（默认取 `package.json` 的名字）。分支、Release 说明、npm 发布都收在「高级设置」里。
+
+## 发布到 npm（在 GitHub Actions 里跑）
+
+面板「发布 → 高级设置 → npm 发布」或工具 `plugin_npm_publish`：插件会写入 `.github/workflows/publish.yml`、用安装令牌触发 `workflow_dispatch`，并等这次运行结束回传结论与链接。**不保存任何 npm 令牌**。
+
+两条门槛，都属于 npm 侧的规定而不是插件：
+
+1. **首次发布不能用 OIDC**。npm 只允许给**已经存在**的包配置 Trusted Publisher，所以第一个版本必须手动发一次（`npm login && npm publish --access public`），或者给仓库加一个 `NPM_TOKEN` secret，让 workflow 用令牌发。
+2. 之后在 npmjs.com → 该包 → **Settings → Trusted Publisher → GitHub Actions** 填三样：GitHub 用户（`artbnjk`）、仓库名（`dsh-github-console`）、workflow 文件名（`publish.yml`），并勾上允许的动作 `npm publish`。配好之后每次触发都不需要任何密钥。
+
+包名必须是可发布的名字：本插件用的是 `dsh-github-console`（无 scope、无 `private: true`）。
+
+## 自建市场索引（format 1）
+
+`plugin_market_index` 生成 `market/index.json`（Git 源 + 当前提交，含图标、标题、描述、keywords、`engines.dsh`），提交进仓库后返回两个地址：
+
+- **公开地址**：`https://raw.githubusercontent.com/<owner>/<repo>/main/market/index.json` —— 分享给别人用；
+- **本机地址**：`http://127.0.0.1:<DSH 端口>/github-console/market/index.json` —— 由插件直接提供（同源、免鉴权、图标也一起提供给 `/github-console/icon.svg`）。当 raw 或 CDN 在你的网络里不可达时用这个。
+
+把任一地址加进 DSH 的插件市场源（设置 → 插件 → 发现/市场源），Discover 里就能看到它。索引**钉住生成时的提交**，所以顺序是：先发布 → 再刷新索引。
 
 ## 首次连接（三步）
 

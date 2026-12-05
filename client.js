@@ -977,7 +977,12 @@ window.__ModuleLoader__.load({
               ),
               marketIndex
                 ? h('div', null,
-                  h('p', { style: S.notice }, '索引地址（加进 DSH 市场源）：',
+                  h('p', { style: S.notice }, '本机可用地址（raw / CDN 在你的网络里不通时用这个，加进 DSH 市场源）：',
+                    h('br'),
+                    h('span', { style: { color: 'var(--dsw-alias-brand-primary)', overflowWrap: 'anywhere' } },
+                      `${typeof window !== 'undefined' ? window.location.origin : ''}${marketIndex.localUrl || ''}`),
+                  ),
+                  h('p', { style: S.notice }, '公开地址（分享给别人用）：',
                     h('br'),
                     h('span', { style: { color: 'var(--dsw-alias-brand-primary)', overflowWrap: 'anywhere' } }, marketIndex.url),
                   ),

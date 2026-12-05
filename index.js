@@ -18,20 +18,23 @@ import path from 'node:path'
 import net from 'node:net'
 import tls from 'node:tls'
 import https from 'node:https'
+import { fileURLToPath } from 'node:url'
 import { promises as dnsPromises, Resolver } from 'node:dns'
 
-const PLUGIN_VERSION = '0.2.0'
+const PLUGIN_VERSION = '0.2.1'
 const APP_CRED = 'github-console/app'
 const INSTALL_CRED = 'github-console/install'
 const BRIDGE_CRED = 'github-console/bridge'
+const INDEX_CRED = 'github-console/index'
 const DEFAULT_API = 'https://api.github.com'
 const PREFIX = '/github-console'
+const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url))
 const MANIFEST_TTL_MS = 60 * 60 * 1000
 const INSTALL_TOKEN_MARGIN_MS = 5 * 60 * 1000
 
 // A credential key outside "<scope>/<id>" poisons the whole credentials document
 // and aborts the next startup, so refuse to run with a malformed key.
-for (const key of [APP_CRED, INSTALL_CRED, BRIDGE_CRED]) {
+for (const key of [APP_CRED, INSTALL_CRED, BRIDGE_CRED, INDEX_CRED]) {
   if (!/^[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*$/.test(key)) {
     throw new Error(`Invalid credential key "${key}": expected "<scope>/<id>"`)
   }
@@ -1143,6 +1146,8 @@ function createGithub(ctx, cfg, transport) {
     resetApp,
     appConfigured: async () => Boolean(await readApp()),
     waitForCredentials,
+    readRecord,
+    writeRecord,
     listRepositories,
     readTree,
     readFile,
@@ -2119,8 +2124,14 @@ export function apply(ctx, rawConfig) {
         existing ? existing.sha : undefined,
         branch,
       )
+      // Keep a copy locally so this machine can serve the index even when its
+      // network cannot reach raw.githubusercontent.com.
+      await gh
+        .writeRecord(INDEX_CRED, { owner: args.owner, repo: args.repo, path: cfg.marketIndexPath, body: JSON.stringify(doc, null, 2) })
+        .catch(() => {})
       return sendJson(response, 200, {
         url: `https://raw.githubusercontent.com/${args.owner}/${args.repo}/${branch}/${cfg.marketIndexPath}`,
+        localUrl: `${PREFIX}/market/index.json`,
         commit,
         installSpec: `git+https://github.com/${args.owner}/${args.repo}.git#${commit}`,
         index: doc,
@@ -2168,6 +2179,32 @@ export function apply(ctx, rawConfig) {
       }
       if (url.pathname === `${PREFIX}/callback`) {
         await handleCallback(request, response, url)
+        return
+      }
+      if (url.pathname === `${PREFIX}/icon.svg`) {
+        // The index references ../icon.svg relative to /github-console/market/index.json.
+        const svg = await fs.readFile(path.join(PLUGIN_DIR, 'icon.svg')).catch(() => null)
+        if (!svg) {
+          sendJson(response, 404, { error: 'icon.svg 不存在' })
+          return
+        }
+        response.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'no-store' })
+        response.end(svg)
+        return
+      }
+      if (url.pathname === `${PREFIX}/market/index.json`) {
+        // Anonymous by design: a market reader fetches its index without
+        // credentials. Only the generated index document is served here.
+        const record = await gh.readRecord(INDEX_CRED).catch(() => undefined)
+        if (!record || typeof record.body !== 'string') {
+          sendJson(response, 404, { error: '还没有生成市场索引：在面板「市场」页点「生成 / 更新市场索引」' })
+          return
+        }
+        response.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        })
+        response.end(record.body)
         return
       }
       if (url.pathname.startsWith(`${PREFIX}/api/`)) {
@@ -2701,8 +2738,13 @@ export function apply(ctx, rawConfig) {
         existing ? existing.sha : undefined,
         branch,
       )
+      await gh
+        .writeRecord(INDEX_CRED, { owner: args.owner, repo: args.repo, path: cfg.marketIndexPath, body: JSON.stringify(doc, null, 2) })
+        .catch(() => {})
       return {
         url: `https://raw.githubusercontent.com/${args.owner}/${args.repo}/${branch}/${cfg.marketIndexPath}`,
+        localUrl: `${PREFIX}/market/index.json`,
+        localUrlNote: '本机直接可读的地址（前面要加 DSH 的 web 地址）；适用于 raw.githubusercontent.com 或 CDN 在本机不可达的情况',
         path: cfg.marketIndexPath,
         commit,
         version: pkg.version,
