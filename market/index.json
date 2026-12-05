@@ -26,11 +26,11 @@
       "versions": [
         {
           "version": "0.2.0",
-          "publishTimestamp": 1796487752,
+          "publishTimestamp": 1796487823,
           "source": {
             "type": "git",
             "url": "https://github.com/artbnjk/dsh-github-console",
-            "commit": "262b4744591369c06a59d9bb43ec69daebbc4421"
+            "commit": "0c230a320f2d5c1d854909471181b8cf8f63723c"
           },
           "engines": {
             "dsh": ">=0.2.1-rc.4"
