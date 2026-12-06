@@ -25,7 +25,7 @@ import { promises as dnsPromises, Resolver } from 'node:dns'
 import { capabilityFor, isDeniedFile, isProtectedRemotePath, marketIndexDocument, unzipEntries } from './lib/pure.mjs'
 import { collectFiles } from './lib/collect.mjs'
 
-const PLUGIN_VERSION = '0.9.0'
+const PLUGIN_VERSION = '0.9.3'
 const APP_CRED = 'github-console/app'
 const INSTALL_CRED = 'github-console/install'
 const BRIDGE_CRED = 'github-console/bridge'
@@ -2409,6 +2409,29 @@ async function ensureRepo(gh, owner, name) {
   }
 }
 
+/**
+ * Retry a Git Data write on 5xx only. Blobs, trees and commits are
+ * content-addressed, so re-sending one is harmless — unlike an issue or a
+ * comment, which is why gh.call() itself does not retry writes.
+ */
+async function gitWrite(gh, pathname, options = {}, attempts = 3) {
+  let lastError = null
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (attempt) await new Promise((resolve) => setTimeout(resolve, 400 * attempt))
+    try {
+      return await gh.call(pathname, options)
+    } catch (error) {
+      const status = error && error.status
+      if (typeof status === 'number' && status >= 500) {
+        lastError = error
+        continue
+      }
+      throw error
+    }
+  }
+  throw lastError
+}
+
 async function pushFiles(gh, owner, name, branch, files, message) {
   const repoPath = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`
   const repo = repoPath
@@ -2467,7 +2490,7 @@ async function pushFiles(gh, owner, name, branch, files, message) {
     stage = 'create-blobs'
     const blobs = []
     for (const file of files) {
-      const blob = await gh.call(`${repo}/git/blobs`, {
+      const blob = await gitWrite(gh, `${repo}/git/blobs`, {
         method: 'POST',
         body: { content: file.content.toString('base64'), encoding: 'base64' },
       })
@@ -2501,12 +2524,12 @@ async function pushFiles(gh, owner, name, branch, files, message) {
     }
     const treeBody = { tree: entries }
     if (baseTreeSha) treeBody.base_tree = baseTreeSha
-    const tree = await gh.call(`${repo}/git/trees`, { method: 'POST', body: treeBody })
+    const tree = await gitWrite(gh, `${repo}/git/trees`, { method: 'POST', body: treeBody })
 
     stage = 'create-commit'
     const commitBody = { message, tree: tree.sha }
     if (baseCommitSha) commitBody.parents = [baseCommitSha]
-    const commit = await gh.call(`${repo}/git/commits`, { method: 'POST', body: commitBody })
+    const commit = await gitWrite(gh, `${repo}/git/commits`, { method: 'POST', body: commitBody })
 
     stage = 'update-ref'
     if (baseCommitSha) {
@@ -2572,7 +2595,7 @@ async function pushViaPullRequest(gh, owner, repo, branch, files, message, optio
 
   const blobs = await Promise.all(
     files.map(async (file) => {
-      const blob = await gh.call(`${base}/git/blobs`, { method: 'POST', body: { content: file.content.toString('base64'), encoding: 'base64' } })
+      const blob = await gitWrite(gh, `${base}/git/blobs`, { method: 'POST', body: { content: file.content.toString('base64'), encoding: 'base64' } })
       return blob.sha
     }),
   )
@@ -2587,9 +2610,9 @@ async function pushViaPullRequest(gh, owner, repo, branch, files, message, optio
     deleted = stale.length
     for (const filePath of stale) entries.push({ path: filePath, mode: '100644', type: 'blob', sha: null })
   }
-  const tree = await gh.call(`${base}/git/trees`, { method: 'POST', body: { tree: entries, base_tree: baseCommit } })
-  const commit = await gh.call(`${base}/git/commits`, { method: 'POST', body: { message, tree: tree.sha, parents: [baseCommit] } })
-  await gh.call(`${base}/git/refs`, { method: 'POST', body: { ref: `refs/heads/${head}`, sha: commit.sha } })
+  const tree = await gitWrite(gh, `${base}/git/trees`, { method: 'POST', body: { tree: entries, base_tree: baseCommit } })
+  const commit = await gitWrite(gh, `${base}/git/commits`, { method: 'POST', body: { message, tree: tree.sha, parents: [baseCommit] } })
+  await gitWrite(gh, `${base}/git/refs`, { method: 'POST', body: { ref: `refs/heads/${head}`, sha: commit.sha } })
 
   const open = await gh
     .call(`${base}/pulls?state=open&head=${encodeURIComponent(`${owner}:${head}`)}&per_page=1`)
@@ -3408,6 +3431,10 @@ export function apply(ctx, rawConfig) {
   sharedTransport = transport
   const gh = createGithub(ctx, cfg, transport)
   const jobs = createJobStore()
+  // Panel tab remote control: the agent can ask the open panel to show a tab,
+  // which is how documentation screenshots are taken without synthetic input
+  // into the DSH window (that surface is closed by policy).
+  let uiTabState = { tab: '', nonce: 0 }
   let bridgeToken = ''
   let webAttached = false
 
@@ -3757,6 +3784,14 @@ export function apply(ctx, rawConfig) {
           gh.writeFile(args.owner, args.name, args.path, args.text, args.message, args.sha, args.ref),
         ),
       )
+    }
+    if (route === 'POST /github-console/api/ui') {
+      // The panel polls this; a tool call bumps the nonce so the panel switches
+      // once and never fights a user who clicks a tab afterwards.
+      if (typeof args.tab === 'string' && args.tab) {
+        uiTabState = { tab: args.tab, nonce: Date.now() }
+      }
+      return sendJson(response, 200, { ...uiTabState, tabs: ['status', 'repos', 'inbox', 'publish', 'market', 'board', 'audit'] })
     }
     if (route === 'POST /github-console/api/board') {
       return sendJson(response, 200, await gh.board(args.owner, args.name))
@@ -4846,6 +4881,29 @@ export function apply(ctx, rawConfig) {
     output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
     async execute(args, exec) {
       return marketReadiness(gh, cfg, { owner: args.owner, repo: args.repo, dir: resolveDir(args.dir, exec) })
+    },
+  })
+
+  register({
+    name: 'gh_ui',
+    description:
+      'Drive the open GitHub console panel: switch it to a tab (status, repos, inbox, publish, market, board, audit). Used for documentation screenshots and for pointing the user at the right place. Changes no GitHub data. The panel must already be open in the app.',
+    parameters: {
+      type: 'object',
+      properties: {
+        tab: {
+          type: 'string',
+          enum: ['status', 'repos', 'inbox', 'publish', 'market', 'board', 'audit'],
+        },
+      },
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
+    async execute(args) {
+      if (typeof args.tab === 'string' && args.tab) {
+        uiTabState = { tab: args.tab, nonce: Date.now() }
+      }
+      return { ...uiTabState, tabs: ['status', 'repos', 'inbox', 'publish', 'market', 'board', 'audit'] }
     },
   })
 

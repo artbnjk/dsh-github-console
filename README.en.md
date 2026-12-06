@@ -9,7 +9,7 @@ A GitHub plugin for DSH: register a private GitHub App under your own account, t
 - Sidebar entry **GitHub console** → the main panel (Status / Repositories / Inbox / Publish / Market / Board / Audit)
 - A section with the same name in Settings → the same panel
 - The repositories tab opens files and commits edits straight to the default branch (sha conflict protection, no automatic pull request)
-- Agent tools (**40**, checked against the code): gh_status, gh_auth, gh_audit, gh_repos, gh_tree, gh_file_read, gh_file_write, gh_issues, gh_issue_create, gh_issue_comment, gh_pulls, gh_pull_create, gh_pull_merge, gh_pull_detail, gh_pull_comment, gh_pull_review, gh_issue_update, gh_actions, gh_actions_rerun, gh_actions_log, gh_workflows, gh_workflow_dispatch, gh_notifications, gh_notifications_read, gh_code_search, gh_releases, gh_commits, gh_compare, gh_batch, gh_board, plugin_discover, plugin_preflight, plugin_publish, plugin_publish_status, plugin_release_asset, plugin_npm_publish, plugin_market_index, plugin_market_attach, plugin_market_probe, plugin_market_readiness
+- Agent tools (**41**, checked against the code): gh_status, gh_auth, gh_audit, gh_repos, gh_tree, gh_file_read, gh_file_write, gh_issues, gh_issue_create, gh_issue_comment, gh_pulls, gh_pull_create, gh_pull_merge, gh_pull_detail, gh_pull_comment, gh_pull_review, gh_issue_update, gh_actions, gh_actions_rerun, gh_actions_log, gh_workflows, gh_workflow_dispatch, gh_notifications, gh_notifications_read, gh_code_search, gh_releases, gh_commits, gh_compare, gh_batch, gh_board, gh_ui, plugin_discover, plugin_preflight, plugin_publish, plugin_publish_status, plugin_release_asset, plugin_npm_publish, plugin_market_index, plugin_market_attach, plugin_market_probe, plugin_market_readiness
 - Five connection kinds: GitHub App installation, App user authorization (OAuth callback), **device-code authorization (Device Flow)**, personal access token, environment variable
 
 ## First open: no sign-in required
@@ -48,7 +48,11 @@ http://127.0.0.1:<DSH port>/github-console/market/index.json
 
 - Plugin icon: `icon.svg` (DSH accepts SVG for a plugin's own manifest).
 - Raster icons: `assets/icon-512.png`, `icon-180.png`, `icon-96.png` for catalog cards, which only accept GitHub-hosted PNG/JPEG/WebP and reject SVG or third-party image hosts.
-- Screenshots (optional): to control the order shown in catalogs, add `screenshots.json` listing 1–8 repository-relative images; without it the catalog falls back to images found in the README.
+- Panel screenshots (captured from a real install; `screenshots.json` sets their order, 1–8 images):
+
+| Status | Publish | Market |
+|---|---|---|
+| ![Status: App, installation, token expiry and the capability matrix](assets/screenshots/01-status.png) | ![Publish wizard: three-step form plus local discovery](assets/screenshots/02-publish.png) | ![Market: index generation and one-click market source](assets/screenshots/03-market.png) |
 
 ## Listing on dshmarket (awesome-dsh-plugin)
 

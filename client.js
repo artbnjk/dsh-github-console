@@ -29,6 +29,14 @@ window.__ModuleLoader__.load({
     }
 
     function installLocale(ctx) {
+      try {
+        return installLocaleUnsafe(ctx)
+      } catch {
+        return () => {}
+      }
+    }
+
+    function installLocaleUnsafe(ctx) {
       const service = ctx && ctx.locale
       if (!service || typeof service.register !== 'function' || typeof service.bind !== 'function') {
         return () => {}
@@ -69,14 +77,13 @@ window.__ModuleLoader__.load({
 
     /** Re-render slot content when the user switches language. */
     function useLocale() {
-      return React.useSyncExternalStore(
-        (listener) => {
-          localeListeners.add(listener)
-          return () => localeListeners.delete(listener)
-        },
-        () => localeRevision,
-        () => localeRevision,
-      )
+      const [, bump] = useState(0)
+      useEffect(() => {
+        const listener = () => bump((value) => value + 1)
+        localeListeners.add(listener)
+        return () => localeListeners.delete(listener)
+      }, [])
+      return localeRevision
     }
 
     function readBridge() {
@@ -301,6 +308,36 @@ window.__ModuleLoader__.load({
       const bridge = useBridge()
       const api = useMemo(() => (bridge ? makeApi(bridge) : null), [bridge])
       const [tab, setTab] = useState('status')
+      // The host can ask for a tab (documentation screenshots); a user click wins
+      // because we only react when the nonce changes.
+      const uiNonce = useRef(0)
+      useEffect(() => {
+        if (!api) return undefined
+        let alive = true
+        const poll = () => {
+          api('ui', {})
+            .then((state) => {
+              if (!alive || !state) return
+              if (state.nonce && state.nonce !== uiNonce.current) {
+                uiNonce.current = state.nonce
+                if (state.tab) setTab(state.tab)
+              }
+            })
+            .catch(() => {})
+        }
+        poll()
+        const timer = setInterval(poll, 1500)
+        return () => {
+          alive = false
+          clearInterval(timer)
+        }
+      }, [api])
+      const revealRequested = useRef(false)
+      useEffect(() => {
+        if (!api || revealRequested.current) return
+        revealRequested.current = true
+        api('ui', {}).catch(() => {})
+      }, [api])
       const [status, setStatus] = useState(null)
       const { busy, error, setError, run, runSilent } = useAsync()
 
@@ -1904,19 +1941,32 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots'],
       apply(ctx) {
-        ctx.effect(() => installLocale(ctx), 'github-console: locale')
-        ctx.slots.inject('sidebar.panellist', () =>
+        // Locale setup must never be able to take the panel down with it.
+        try {
+          installLocale(ctx)
+        } catch {
+          /* keep the Chinese source text */
+        }
+        // One bad slot must not hide the whole panel, so each registration is
+        // isolated and reports itself to the console instead of throwing.
+        const inject = (name, run) => {
+          try {
+            ctx.slots.inject(name, run)
+          } catch (error) {
+            console.error('[github-console] slot inject failed:', name, error)
+          }
+        }
+        inject('sidebar.panellist', () =>
           ctx.slots.register({ name: 'sidebar.panellist', id: 'github-console', order: 31, label: t('GitHub 控制台') }, SidebarIcon),
         )
-        ctx.slots.inject('main', () =>
-          ctx.slots.register({ name: 'main', key: 'github-console' }, Page),
-        )
-        ctx.slots.inject('settings.section', () =>
+        inject('main', () => ctx.slots.register({ name: 'main', key: 'github-console' }, Page))
+        inject('settings.section', () =>
           ctx.slots.register({ name: 'settings.section', id: 'github-console', order: 31, label: t('GitHub 控制台') }, Console),
         )
-        ctx.slots.inject('settings.section.icon', () =>
+        inject('settings.section.icon', () =>
           ctx.slots.register({ name: 'settings.section.icon', id: 'github-console' }, SettingsIcon),
         )
+        console.info('[github-console] client applied')
       },
     }
   },

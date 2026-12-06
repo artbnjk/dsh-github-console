@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "GitHub 控制台",
-    "description": "用你自己的 GitHub App 登录，然后在左侧栏一个面板里浏览仓库、读取与提交文件、查看 Issue / PR / Actions，并把本地 DSH 插件发布到 GitHub；同时提供 40 个 gh_* 与 plugin_* 工具让 Agent 做同样的事。打开面板会先扫描工作区列出可发布的插件并做离线体检，这一步不需要登录；发布时只问目录、账号、仓库名三件事。注册走 GitHub manifest flow，私钥只写入 DSH 凭据服务，安装令牌只在内存里、1 小时过期。发布把一个已存在的插件目录经 Git Data API 提交进一个已存在的仓库（不需要 git 命令，也不执行任何包脚本），合并 dsh-plugin topic，创建 v<版本> Release，并探测 npm、仓库 topic、Release tag 与配置里的市场索引 URL；探测失败记作「未知」，不会误判为未收录。限制：仓库必须先存在并授权给 App（面板给一键建仓链接；安装令牌无法直接新建个人仓库），npm publish 与市场提交仍需手动，不接收 webhook，面板提交文件直接写入默认分支、不自动开 PR。"
+    "description": "用你自己的 GitHub App 登录，然后在左侧栏一个面板里浏览仓库、读取与提交文件、查看 Issue / PR / Actions，并把本地 DSH 插件发布到 GitHub；同时提供 41 个 gh_* 与 plugin_* 工具让 Agent 做同样的事。打开面板会先扫描工作区列出可发布的插件并做离线体检，这一步不需要登录；发布时只问目录、账号、仓库名三件事。注册走 GitHub manifest flow，私钥只写入 DSH 凭据服务，安装令牌只在内存里、1 小时过期。发布把一个已存在的插件目录经 Git Data API 提交进一个已存在的仓库（不需要 git 命令，也不执行任何包脚本），合并 dsh-plugin topic，创建 v<版本> Release，并探测 npm、仓库 topic、Release tag 与配置里的市场索引 URL；探测失败记作「未知」，不会误判为未收录。限制：仓库必须先存在并授权给 App（面板给一键建仓链接；安装令牌无法直接新建个人仓库），npm publish 与市场提交仍需手动，不接收 webhook，面板提交文件直接写入默认分支、不自动开 PR。"
   }
 }

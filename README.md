@@ -9,7 +9,7 @@ DSH 的 GitHub 插件：在你自己的账号下注册一个私有 GitHub App，
 - 左侧栏「**GitHub 控制台**」页签 → 主面板（状态 / 仓库 / 收件箱 / 发布 / 市场）
 - 设置页同名分区 → 同一个面板
 - 仓库页可以打开文件、点「编辑」直接提交到默认分支（带 sha 冲突保护，不自动开 PR）
-- Agent 工具（**40 个**，由代码生成核对）：gh_status, gh_auth, gh_audit, gh_repos, gh_tree, gh_file_read, gh_file_write, gh_issues, gh_issue_create, gh_issue_comment, gh_pulls, gh_pull_create, gh_pull_merge, gh_pull_detail, gh_pull_comment, gh_pull_review, gh_issue_update, gh_actions, gh_actions_rerun, gh_actions_log, gh_workflows, gh_workflow_dispatch, gh_notifications, gh_notifications_read, gh_code_search, gh_releases, gh_commits, gh_compare, gh_batch, gh_board, plugin_discover, plugin_preflight, plugin_publish, plugin_publish_status, plugin_release_asset, plugin_npm_publish, plugin_market_index, plugin_market_attach, plugin_market_probe, plugin_market_readiness
+- Agent 工具（**41 个**，由代码生成核对）：gh_status, gh_auth, gh_audit, gh_repos, gh_tree, gh_file_read, gh_file_write, gh_issues, gh_issue_create, gh_issue_comment, gh_pulls, gh_pull_create, gh_pull_merge, gh_pull_detail, gh_pull_comment, gh_pull_review, gh_issue_update, gh_actions, gh_actions_rerun, gh_actions_log, gh_workflows, gh_workflow_dispatch, gh_notifications, gh_notifications_read, gh_code_search, gh_releases, gh_commits, gh_compare, gh_batch, gh_board, gh_ui, plugin_discover, plugin_preflight, plugin_publish, plugin_publish_status, plugin_release_asset, plugin_npm_publish, plugin_market_index, plugin_market_attach, plugin_market_probe, plugin_market_readiness
 - 连接方式 5 种：GitHub App 安装、App 用户授权（OAuth 回调）、**设备码授权（Device Flow）**、个人访问令牌、环境变量
 
 ## 第一次打开：不需要先登录
@@ -48,7 +48,11 @@ http://127.0.0.1:<DSH 端口>/github-console/market/index.json
 
 - 插件图标：`icon.svg`（本插件的 Manifest 用 SVG，DSH 接受）。
 - 位图图标：`assets/icon-512.png`、`icon-180.png`、`icon-96.png`，供商店卡片类列表使用（它们只收 GitHub 托管的 PNG/JPEG/WebP，拒收 SVG 与第三方图床）。
-- 截图（可选）：想控制商店里展示的顺序与内容，就在仓库里放 `screenshots.json`，列 1–8 张仓库内图片的相对路径；不放则回退到 README 里抽取的图片。
+- 面板截图（真机截取，`screenshots.json` 指定顺序，1–8 张）：
+
+| 状态页 | 发布页 | 市场页 |
+|---|---|---|
+| ![状态：App、installation、令牌有效期、能力矩阵](assets/screenshots/01-status.png) | ![发布向导：三步表单与本地发现](assets/screenshots/02-publish.png) | ![市场：索引生成与一键加入市场源](assets/screenshots/03-market.png) |
 
 ## 上架 dshmarket（awesome-dsh-plugin 列表）
 
