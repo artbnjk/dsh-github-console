@@ -264,6 +264,7 @@ window.__ModuleLoader__.load({
       const [patInput, setPatInput] = useState('')
       const [authBusy, setAuthBusy] = useState('')
       const [authMessage, setAuthMessage] = useState('')
+      const [device, setDevice] = useState(null)
       const [setupUrl, setSetupUrl] = useState('')
       const [discovered, setDiscovered] = useState(null)
       const [discoverError, setDiscoverError] = useState('')
@@ -770,6 +771,42 @@ window.__ModuleLoader__.load({
         }
       }
 
+      // Device flow needs no callback URL, so it is independent of the web port.
+      const startDevice = async () => {
+        setAuthBusy('device')
+        setAuthMessage('')
+        try {
+          const started = await api('auth/device/start', {})
+          setDevice(started)
+          setAuthMessage(`在 ${started.verificationUri} 输入 ${started.userCode}（${Math.round(started.expiresIn / 60)} 分钟内有效）`)
+          const poll = async () => {
+            try {
+              const result = await api('auth/device/poll', { deviceCode: started.deviceCode })
+              if (result.status === 'ok') {
+                setDevice(null)
+                setAuthMessage('授权完成，已切换为「App 用户授权」：通知与代码搜索现在可用')
+                await refreshStatus()
+                return
+              }
+              if (result.status === 'expired' || result.status === 'denied') {
+                setDevice(null)
+                setAuthMessage(result.status === 'expired' ? '设备码已过期，请重新发起' : '授权被拒绝')
+                return
+              }
+              setTimeout(() => { void poll() }, result.slowDown ? 8000 : 5000)
+            } catch (failure) {
+              setDevice(null)
+              setAuthMessage(failure instanceof Error ? failure.message : String(failure))
+            }
+          }
+          setTimeout(() => { void poll() }, 5000)
+        } catch (failure) {
+          setAuthMessage(failure instanceof Error ? failure.message : String(failure))
+        } finally {
+          setAuthBusy('')
+        }
+      }
+
       const installUrl = status && status.app && status.app.slug        ? `https://github.com/apps/${status.app.slug}/installations/new`
         : 'https://github.com/settings/installations'
 
@@ -917,6 +954,11 @@ window.__ModuleLoader__.load({
               h('p', { style: S.notice }, '令牌只写入 DSH 凭据服务，面板只显示末四位；环境变量方式不落盘。通知中心与代码搜索只有用户令牌能做，App 安装令牌做不到。'),
               h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 4 } },
                 h('button', {
+                  style: S.primary,
+                  disabled: authBusy === 'device' || Boolean(device),
+                  onClick: startDevice,
+                }, authBusy === 'device' ? '申请中…' : device ? `等待授权：${device.userCode}` : '设备码授权（推荐，无需回调地址）'),
+                h('button', {
                   style: S.button,
                   disabled: authBusy === 'oauth',
                   onClick: async () => {
@@ -949,6 +991,15 @@ window.__ModuleLoader__.load({
                   : null,
               ),
               authMessage ? h('p', { style: S.notice }, authMessage) : null,
+              device
+                ? h('p', { style: S.notice },
+                  '在浏览器打开 ',
+                  h('a', { href: device.verificationUri, target: '_blank', rel: 'noreferrer', style: { color: 'var(--dsw-alias-brand-primary)' } }, device.verificationUri),
+                  '，输入 ',
+                  h(CopyValue, { value: device.userCode }),
+                  ' 并确认。插件会自动轮询结果。',
+                )
+                : null,
               status && status.auth && status.auth.capabilities
                 ? h('div', { style: { marginTop: 6 } },
                   h('div', { style: S.meta }, '当前连接的能力'),

@@ -23,7 +23,7 @@ import zlib from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import { promises as dnsPromises, Resolver } from 'node:dns'
 
-const PLUGIN_VERSION = '0.4.0'
+const PLUGIN_VERSION = '0.4.1'
 const APP_CRED = 'github-console/app'
 const INSTALL_CRED = 'github-console/install'
 const BRIDGE_CRED = 'github-console/bridge'
@@ -1141,6 +1141,100 @@ function createGithub(ctx, cfg, transport) {
     return record.accessToken
   }
 
+  const pendingDevices = new Map()
+
+  /**
+   * Device flow: no redirect URI, so no port to pin and nothing to register in
+   * the App settings beyond enabling "Device Flow" once.
+   */
+  async function deviceStart() {
+    const app = await readApp()
+    if (!app || !app.clientId) throw new Error('需要先注册 GitHub App（缺少 client_id）')
+    const response = await transport.request('https://github.com/login/device/code', {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client_id: app.clientId }),
+    })
+    const data = (() => {
+      try {
+        return JSON.parse(response.text || '{}')
+      } catch {
+        return {}
+      }
+    })()
+    if (!data.device_code) {
+      const reason = /device flow/i.test(`${data.error || ''} ${data.error_description || ''}`)
+        ? 'App 没有启用 Device Flow：到 App 设置页勾选「Enable Device Flow」保存后再试'
+        : `申请设备码失败：${data.error_description || data.error || `HTTP ${response.status}`}`
+      throw new Error(reason)
+    }
+    pendingDevices.set(data.device_code, {
+      interval: Number(data.interval) || 5,
+      startedAt: Date.now(),
+      expiresIn: Number(data.expires_in) || 900,
+    })
+    return {
+      deviceCode: data.device_code,
+      userCode: data.user_code,
+      verificationUri: data.verification_uri,
+      expiresIn: Number(data.expires_in) || 900,
+      interval: Number(data.interval) || 5,
+    }
+  }
+
+  async function devicePoll(deviceCode) {
+    const app = await readApp()
+    const entry = pendingDevices.get(deviceCode)
+    if (!entry) throw new Error('这个设备码不在本进程里（插件可能重载过），请重新发起设备码授权')
+    const response = await transport.request('https://github.com/login/oauth/access_token', {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_id: app.clientId,
+        device_code: deviceCode,
+        grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+      }),
+    })
+    const data = (() => {
+      try {
+        return JSON.parse(response.text || '{}')
+      } catch {
+        return {}
+      }
+    })()
+    if (data.access_token) {
+      const now = Date.now()
+      await writeRecord(OAUTH_CRED, {
+        accessToken: data.access_token,
+        refreshToken: data.refresh_token || '',
+        expiresAt: now + Number(data.expires_in || 28800) * 1000,
+        refreshExpiresAt: data.refresh_token_expires_in ? now + Number(data.refresh_token_expires_in) * 1000 : null,
+        scope: data.scope || '',
+        via: 'device',
+        addedAt: new Date().toISOString(),
+      })
+      pendingDevices.delete(deviceCode)
+      await writeRecord(AUTH_CRED, { kind: 'oauth' })
+      authCache = null
+      return { status: 'ok' }
+    }
+    const state = data.error || 'unknown'
+    if (state === 'authorization_pending') return { status: 'pending' }
+    if (state === 'slow_down') {
+      pendingDevices.set(deviceCode, { ...entry, interval: entry.interval + 2 })
+      return { status: 'pending', slowDown: true }
+    }
+    if (state === 'expired_token') {
+      pendingDevices.delete(deviceCode)
+      return { status: 'expired' }
+    }
+    if (state === 'access_denied') {
+      pendingDevices.delete(deviceCode)
+      return { status: 'denied' }
+    }
+    throw new Error(`设备码轮询失败：${data.error_description || state}`)
+  }
+
   /**
    * Pick the connection to use. Order is App → PAT → environment unless the
    * profile pins one; the active choice is remembered in credentials.
@@ -1719,6 +1813,8 @@ function createGithub(ctx, cfg, transport) {
     },
     beginManifest,
     completeManifest,
+    deviceStart,
+    devicePoll,
     beginOAuth,
     completeOAuth,
     clearOAuth: async () => {
@@ -3041,6 +3137,12 @@ export function apply(ctx, rawConfig) {
     const route = `${request.method} ${url.pathname}`
     const args = body && typeof body === 'object' ? body : {}
 
+    if (route === 'POST /github-console/api/auth/device/start') {
+      return sendJson(response, 200, await gh.deviceStart())
+    }
+    if (route === 'POST /github-console/api/auth/device/poll') {
+      return sendJson(response, 200, await gh.devicePoll(args.deviceCode))
+    }
     if (route === 'POST /github-console/api/auth/oauth/start') {
       return sendJson(response, 200, await gh.beginOAuth(requestOrigin(request)))
     }
@@ -3474,11 +3576,12 @@ export function apply(ctx, rawConfig) {
       properties: {
         action: {
           type: 'string',
-          enum: ['start', 'installations', 'select', 'use', 'pat-set', 'pat-clear', 'oauth-start', 'oauth-clear', 'capabilities'],
+          enum: ['start', 'installations', 'select', 'use', 'pat-set', 'pat-clear', 'oauth-start', 'oauth-clear', 'device-start', 'device-poll', 'capabilities'],
         },
         installationId: { type: 'string', description: 'Installation id, for action=select' },
         mode: { type: 'string', enum: ['app', 'oauth', 'pat', 'env'], description: 'Connection kind, for action=use' },
         token: { type: 'string', description: 'User access token (PAT), for action=pat-set. Stored in the credential service only.' },
+        deviceCode: { type: 'string', description: 'device_code from action=device-start, for action=device-poll' },
       },
       required: ['action'],
       additionalProperties: false,
@@ -3525,6 +3628,21 @@ export function apply(ctx, rawConfig) {
         await gh.clearOAuth()
         await appendAudit({ action: 'auth.oauth-clear', account: '', ok: true })
         return { ok: true }
+      }
+      if (args.action === 'device-start') {
+        const result = await gh.deviceStart()
+        return {
+          ...result,
+          next: `在浏览器打开 ${result.verificationUri}，输入 ${result.userCode}；然后反复调用 action=device-poll（同一个 deviceCode），直到 status=ok`,
+        }
+      }
+      if (args.action === 'device-poll') {
+        if (!args.deviceCode) throw new Error('action=device-poll 需要 deviceCode')
+        const result = await gh.devicePoll(args.deviceCode)
+        if (result.status === 'ok') {
+          await appendAudit({ action: 'auth.device', account: '', ok: true })
+        }
+        return result
       }
       if (args.action === 'capabilities') {
         const state = await gh.status()
