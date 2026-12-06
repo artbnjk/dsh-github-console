@@ -23,7 +23,7 @@ import zlib from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import { promises as dnsPromises, Resolver } from 'node:dns'
 
-const PLUGIN_VERSION = '0.4.1'
+const PLUGIN_VERSION = '0.5.0'
 const APP_CRED = 'github-console/app'
 const INSTALL_CRED = 'github-console/install'
 const BRIDGE_CRED = 'github-console/bridge'
@@ -279,37 +279,51 @@ function readUntil(socket, separator, timeoutMs) {
  * system hosts file. GitHub accelerators rewrite hosts to 127.0.0.1 and answer
  * with their own CA, which Node does not trust; skipping hosts sidesteps both.
  */
-function makeBypassLookup(servers) {
-  const resolver = new Resolver({ timeout: 4000, tries: 3 })
-  try {
-    resolver.setServers(servers)
-  } catch {
-    /* keep default servers */
-  }
-  // One publish writes ~10 blobs; resolving the host for every request both
-  // wastes time and multiplies the chance of a transient DNS timeout.
+function makeBypassLookup(servers, goodIps) {
+  // Answers differ per public resolver (one may hand back an unroutable IP), so
+  // merge them all and prefer whatever address actually worked last.
   const cache = new Map()
   const ttlMs = 5 * 60 * 1000
+
+  const resolveAll = (hostname) =>
+    Promise.all(
+      servers.map(
+        (server) =>
+          new Promise((resolve) => {
+            const resolver = new Resolver({ timeout: 2500, tries: 1 })
+            try {
+              resolver.setServers([server])
+            } catch {
+              resolve([])
+              return
+            }
+            resolver.resolve4(hostname, (error, list) => resolve(error || !list ? [] : list))
+          }),
+      ),
+    ).then((lists) => {
+      const preferred = goodIps ? goodIps.get(hostname) : ''
+      const merged = [...new Set(lists.flat())]
+      if (preferred && merged.includes(preferred)) {
+        return [preferred, ...merged.filter((ip) => ip !== preferred)]
+      }
+      return merged
+    })
+
   return (hostname, options, callback) => {
     const wantAll = Boolean(options && options.all)
-    const settle = (list) => {
-      cache.set(hostname, { list, at: Date.now() })
-      if (wantAll) callback(null, list.map((address) => ({ address, family: net.isIP(address) })))
-      else callback(null, list[0], net.isIP(list[0]))
+    const settle = (ips) => {
+      cache.set(hostname, { ips, at: Date.now() })
+      if (wantAll) callback(null, ips.map((address) => ({ address, family: net.isIP(address) })))
+      else callback(null, ips[0], net.isIP(ips[0]))
     }
     const cached = cache.get(hostname)
-    if (cached && cached.list.length && Date.now() - cached.at < ttlMs) {
-      if (wantAll) callback(null, cached.list.map((address) => ({ address, family: net.isIP(address) })))
-      else callback(null, cached.list[0], net.isIP(cached.list[0]))
+    if (cached && cached.ips.length && Date.now() - cached.at < ttlMs) {
+      settle(cached.ips)
       return
     }
-    resolver.resolve4(hostname, (error4, list4) => {
-      if (!error4 && list4 && list4.length) return settle(list4)
-      resolver.resolve6(hostname, (error6, list6) => {
-        if (!error6 && list6 && list6.length) return settle(list6)
-        callback(error4 || error6 || new Error('DNS_LOOKUP_FAILED'))
-      })
-    })
+    resolveAll(hostname)
+      .then((ips) => (ips.length ? settle(ips) : callback(new Error('DNS_LOOKUP_FAILED'))))
+      .catch((error) => callback(error))
   }
 }
 
@@ -324,7 +338,10 @@ function createTransport(cfg) {
   }
   let caPem
   let caLoaded = false
-  const bypassLookup = makeBypassLookup(cfg.dnsServers)
+  // Remember which resolved address actually answered, so later requests to that
+  // host go straight to a working IP even when one resolver answers badly.
+  const goodIps = new Map()
+  const bypassLookup = makeBypassLookup(cfg.dnsServers, goodIps)
 
   async function loadCa() {
     if (caLoaded) return caPem
@@ -383,13 +400,21 @@ function createTransport(cfg) {
     return routes
   }
 
-  function rawRequest(options, body, timeoutMs, binary = false) {
+  function rawRequest(options, body, timeoutMs, binary = false, onAddress) {
     return new Promise((resolve, reject) => {
       const request = https.request(options, (response) => {
         const chunks = []
         response.on('data', (chunk) => chunks.push(chunk))
         response.on('end', () => {
           const joined = Buffer.concat(chunks)
+          if (onAddress) {
+            try {
+              const address = response.socket ? response.socket.remoteAddress : ''
+              if (address) onAddress(String(address).replace(/^::ffff:/, ''))
+            } catch {
+              /* best effort */
+            }
+          }
           resolve({
             status: response.statusCode || 0,
             headers: response.headers,
@@ -485,6 +510,7 @@ function createTransport(cfg) {
       options.body,
       cfg.requestTimeoutMs,
       options.binary === true,
+      (address) => goodIps.set(host, address),
     )
   }
 
@@ -1323,7 +1349,23 @@ function createGithub(ctx, cfg, transport) {
         adminWrite: p.administration === 'write',
       }
     }
-    if (auth.kind === 'pat' || auth.kind === 'env' || auth.kind === 'oauth') {
+    if (auth.kind === 'oauth') {
+      // A GitHub App user token is still an App token: it can search code, but
+      // GitHub exposes notifications only to OAuth-app/PAT tokens.
+      return {
+        repoRead: true,
+        repoWrite: true,
+        pullWrite: true,
+        issueWrite: true,
+        actionsWrite: true,
+        workflowsWrite: true,
+        adminWrite: true,
+        notifications: false,
+        codeSearch: true,
+        userLevel: true,
+      }
+    }
+    if (auth.kind === 'pat' || auth.kind === 'env') {
       return {
         repoRead: true,
         repoWrite: true,
@@ -1622,6 +1664,103 @@ function createGithub(ctx, cfg, transport) {
     return { ok: true, runId }
   }
 
+  async function listNotifications(options = {}) {
+    const query = new URLSearchParams({ per_page: String(Math.min(100, options.limit || 30)) })
+    if (options.all) query.set('all', 'true')
+    if (options.participating) query.set('participating', 'true')
+    const json = await call(`/notifications?${query.toString()}`)
+    const items = (Array.isArray(json) ? json : []).map((item) => ({
+      id: item.id,
+      reason: item.reason,
+      unread: item.unread,
+      title: item.subject ? item.subject.title : '',
+      type: item.subject ? item.subject.type : '',
+      apiUrl: item.subject ? item.subject.url : '',
+      htmlUrl: item.subject && item.subject.latest_comment_url ? item.subject.latest_comment_url.replace('/pulls/', '/pull/').replace(/\/comments\/.*$/, '') : '',
+      repo: item.repository ? item.repository.full_name : '',
+      updatedAt: item.updated_at,
+    }))
+    return { count: items.length, unread: items.filter((item) => item.unread).length, items }
+  }
+
+  async function markNotificationsRead(options = {}) {
+    if (options.all) {
+      await call('/notifications', { method: 'PUT', body: { last_read_at: new Date().toISOString(), read: true } })
+      return { ok: true, scope: 'all' }
+    }
+    const ids = Array.isArray(options.ids) ? options.ids : []
+    if (!ids.length) throw new Error('需要 ids 或 all: true')
+    for (const id of ids) {
+      await call(`/notifications/threads/${encodeURIComponent(id)}`, { method: 'PATCH' })
+    }
+    return { ok: true, scope: 'ids', count: ids.length }
+  }
+
+  async function searchCode(query, options = {}) {
+    const text = String(query || '').trim()
+    if (!text) throw new Error('搜索词不能为空')
+    const scope = options.owner && options.name ? ` repo:${options.owner}/${options.name}` : ''
+    const response = await call(`/search/code?q=${encodeURIComponent(text + scope)}&per_page=${Math.min(50, options.limit || 20)}`)
+    const items = (response.items || []).map((item) => ({
+      path: item.path,
+      repo: item.repository ? item.repository.full_name : '',
+      htmlUrl: item.html_url,
+      sha: item.sha,
+    }))
+    return { total: response.total_count || items.length, returned: items.length, items }
+  }
+
+  async function listReleases(owner, name) {
+    const repo = repoPath(owner, name)
+    const json = await call(`${repo}/releases?per_page=30`)
+    return {
+      items: (Array.isArray(json) ? json : []).map((item) => ({
+        id: item.id,
+        tag: item.tag_name,
+        name: item.name || item.tag_name,
+        draft: Boolean(item.draft),
+        prerelease: Boolean(item.prerelease),
+        publishedAt: item.published_at,
+        htmlUrl: item.html_url,
+        assets: (item.assets || []).map((asset) => ({ name: asset.name, size: asset.size, url: asset.browser_download_url })),
+      })),
+    }
+  }
+
+  async function listCommits(owner, name, options = {}) {
+    const repo = repoPath(owner, name)
+    const query = new URLSearchParams({ per_page: String(Math.min(100, options.limit || 20)) })
+    if (options.ref) query.set('sha', options.ref)
+    const json = await call(`${repo}/commits?${query.toString()}`)
+    return {
+      items: (Array.isArray(json) ? json : []).map((item) => ({
+        sha: item.sha,
+        short: String(item.sha || '').slice(0, 7),
+        message: item.commit ? String(item.commit.message || '').split('\n')[0] : '',
+        author: item.commit && item.commit.author ? item.commit.author.name : '',
+        date: item.commit && item.commit.author ? item.commit.author.date : '',
+        htmlUrl: item.html_url,
+      })),
+    }
+  }
+
+  async function compareRefs(owner, name, base, head) {
+    const repo = repoPath(owner, name)
+    if (!base || !head) throw new Error('需要 base 与 head')
+    const json = await call(`${repo}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`)
+    return {
+      status: json.status,
+      aheadBy: json.ahead_by,
+      behindBy: json.behind_by,
+      totalCommits: json.total_commits,
+      commits: (json.commits || []).map((item) => ({
+        short: String(item.sha || '').slice(0, 7),
+        message: item.commit ? String(item.commit.message || '').split('\n')[0] : '',
+      })),
+      files: (json.files || []).map((file) => ({ path: file.filename, additions: file.additions, deletions: file.deletions })),
+    }
+  }
+
   async function pullDetail(owner, name, number) {
     const repo = repoPath(owner, name)
     const [pull, files] = await Promise.all([
@@ -1848,6 +1987,12 @@ function createGithub(ctx, cfg, transport) {
     listWorkflows,
     dispatchNamedWorkflow,
     runLog,
+    listNotifications,
+    markNotificationsRead,
+    searchCode,
+    listReleases,
+    listCommits,
+    compareRefs,
   }
 }
 
@@ -3219,6 +3364,28 @@ export function apply(ctx, rawConfig) {
         ),
       )
     }
+    if (route === 'POST /github-console/api/notifications') {
+      return sendJson(response, 200, await gh.listNotifications(args))
+    }
+    if (route === 'POST /github-console/api/notifications/read') {
+      return sendJson(
+        response,
+        200,
+        await audited('notifications.read', args.all ? 'all' : (args.ids || []).join(','), () => gh.markNotificationsRead(args)),
+      )
+    }
+    if (route === 'POST /github-console/api/search/code') {
+      return sendJson(response, 200, await gh.searchCode(args.q, args))
+    }
+    if (route === 'POST /github-console/api/releases') {
+      return sendJson(response, 200, await gh.listReleases(args.owner, args.name))
+    }
+    if (route === 'POST /github-console/api/commits') {
+      return sendJson(response, 200, await gh.listCommits(args.owner, args.name, args))
+    }
+    if (route === 'POST /github-console/api/compare') {
+      return sendJson(response, 200, await gh.compareRefs(args.owner, args.name, args.base, args.head))
+    }
     if (route === 'POST /github-console/api/pull/detail') {
       return sendJson(response, 200, await gh.pullDetail(args.owner, args.name, args.number))
     }
@@ -3453,6 +3620,60 @@ export function apply(ctx, rawConfig) {
           sendHtml(response, 200, '已授权', 'App 的用户授权已保存，可以关闭此页面回到 DSH：现在可以读取通知与做代码搜索了。')
         } catch (failure) {
           sendHtml(response, 400, '授权未完成', errorMessage(failure))
+        }
+        return
+      }
+      if (url.pathname === `${PREFIX}/device`) {
+        // A plain HTML page: the panel may be stale or a popup blocked, but this
+        // URL always shows the code and the verification link.
+        try {
+          const started = await gh.deviceStart()
+          const checkUrl = `${PREFIX}/device/check?code=${encodeURIComponent(started.deviceCode)}`
+          sendHtml(
+            response,
+            200,
+            'GitHub 设备码授权',
+            `在 GitHub 打开下面的页面，输入这个码并确认（${Math.round(started.expiresIn / 60)} 分钟内有效）：`,
+            `<p style="font:600 30px/1.3 ui-monospace,Consolas,monospace;letter-spacing:3px;margin:14px 0 6px">` +
+              `${escapeHtml(started.userCode)}</p>` +
+              `<p style="margin:0 0 16px"><a href="${escapeHtml(started.verificationUri)}" target="_blank" rel="noreferrer" ` +
+              `style="display:inline-block;padding:9px 18px;border-radius:8px;background:#3E6FD8;color:#fff;text-decoration:none;font-size:14px">` +
+              `打开 ${escapeHtml(started.verificationUri)}</a></p>` +
+              `<p style="font-size:13px;color:#57606a">输入码并点 Authorize 之后，回到这里点下面的按钮确认：</p>` +
+              `<p><a href="${escapeHtml(checkUrl)}" style="display:inline-block;padding:8px 16px;border:1px solid #3E6FD8;` +
+              `border-radius:8px;color:#3E6FD8;text-decoration:none;font-size:13px">我已授权，检查状态</a></p>`,
+          )
+        } catch (failure) {
+          const appRecord = await gh.readRecord(APP_CRED).catch(() => undefined)
+          const appSlug = appRecord && appRecord.slug ? appRecord.slug : ''
+          sendHtml(
+            response,
+            200,
+            '拿不到设备码',
+            errorMessage(failure),
+            `<p style="font-size:13px;color:#57606a;line-height:1.8">· 若是「App 没有启用 Device Flow」：到 ` +
+              `<a href="${escapeHtml(appSlug ? `https://github.com/settings/apps/${appSlug}` : 'https://github.com/settings/apps')}">` +
+              `GitHub App 设置页</a> 勾选 Enable Device Flow → 底部 Save changes。<br>` +
+              `· 若是网络错误：这台机器连 GitHub 不稳定，请在网络正常时重试。</p>`,
+          )
+        }
+        return
+      }
+      if (url.pathname === `${PREFIX}/device/check`) {
+        const code = url.searchParams.get('code') || ''
+        try {
+          const result = await gh.devicePoll(code)
+          if (result.status === 'ok') {
+            sendHtml(response, 200, '授权成功', '已保存用户令牌，并切换为「App 用户授权」连接。可以关闭此页面。')
+          } else if (result.status === 'pending') {
+            sendHtml(response, 200, '还在等待确认', 'GitHub 那边还没点 Authorize，稍等几秒再点一次检查。')
+          } else if (result.status === 'expired') {
+            sendHtml(response, 200, '设备码已过期', '重新打开 /github-console/device 生成新码。')
+          } else {
+            sendHtml(response, 200, '授权被拒绝', '你在 GitHub 上取消了授权。')
+          }
+        } catch (failure) {
+          sendHtml(response, 200, '检查失败', errorMessage(failure))
         }
         return
       }
@@ -4357,6 +4578,118 @@ export function apply(ctx, rawConfig) {
     output: { schema: { type: 'object' }, render: (args, value) => [{ type: 'text', text: String(value.tail || value.name || '') }] },
     async execute(args) {
       return gh.runLog(args.owner, args.name, args.runId, args.tailLines || 120)
+    },
+  })
+
+  register({
+    name: 'gh_notifications',
+    description:
+      'List GitHub notifications (mentions, review requests, CI failures, assigned issues). Requires a user connection (App user authorization, PAT or environment token): an installation token cannot read notifications. Set all=true for read threads too.',
+    parameters: {
+      type: 'object',
+      properties: {
+        all: { type: 'boolean', description: 'Include already-read threads' },
+        participating: { type: 'boolean', description: 'Only threads you participate in' },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
+      },
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
+    async execute(args) {
+      return gh.listNotifications(args)
+    },
+  })
+
+  register({
+    name: 'gh_notifications_read',
+    description: 'Mark notifications read: pass ids for selected threads, or all=true to mark everything read. Writes are audited.',
+    parameters: {
+      type: 'object',
+      properties: {
+        ids: { type: 'array', items: { type: 'string' }, description: 'Notification thread ids' },
+        all: { type: 'boolean', description: 'Mark every thread read' },
+      },
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
+    async execute(args) {
+      return audited('notifications.read', args.all ? 'all' : (args.ids || []).join(','), () => gh.markNotificationsRead(args))
+    },
+  })
+
+  register({
+    name: 'gh_code_search',
+    description:
+      'Search code across GitHub or inside one repository. Requires a user connection (an installation token cannot use the code search API). Rate limited to about 10 requests per minute.',
+    parameters: {
+      type: 'object',
+      properties: {
+        q: { type: 'string', description: 'Search terms, GitHub code search syntax' },
+        owner: { type: 'string', description: 'Restrict to this owner' },
+        name: { type: 'string', description: 'Restrict to this repository' },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
+      },
+      required: ['q'],
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
+    async execute(args) {
+      return gh.searchCode(args.q, args)
+    },
+  })
+
+  register({
+    name: 'gh_releases',
+    description: 'List repository releases with their assets and download URLs.',
+    parameters: {
+      type: 'object',
+      properties: { owner: { type: 'string' }, name: { type: 'string' } },
+      required: ['owner', 'name'],
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
+    async execute(args) {
+      return gh.listReleases(args.owner, args.name)
+    },
+  })
+
+  register({
+    name: 'gh_commits',
+    description: 'List recent commits of a branch or ref with author, date and message subject.',
+    parameters: {
+      type: 'object',
+      properties: {
+        owner: { type: 'string' },
+        name: { type: 'string' },
+        ref: { type: 'string', description: 'Branch, tag or sha; default the repository default branch' },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
+      },
+      required: ['owner', 'name'],
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
+    async execute(args) {
+      return gh.listCommits(args.owner, args.name, args)
+    },
+  })
+
+  register({
+    name: 'gh_compare',
+    description: 'Compare two refs: ahead/behind counts, commits and changed files. Use it to review a branch before opening a pull request.',
+    parameters: {
+      type: 'object',
+      properties: {
+        owner: { type: 'string' },
+        name: { type: 'string' },
+        base: { type: 'string', description: 'Base ref, for example main' },
+        head: { type: 'string', description: 'Head ref, for example feature/x' },
+      },
+      required: ['owner', 'name', 'base', 'head'],
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
+    async execute(args) {
+      return gh.compareRefs(args.owner, args.name, args.base, args.head)
     },
   })
 

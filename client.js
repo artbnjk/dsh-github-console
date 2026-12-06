@@ -245,6 +245,10 @@ window.__ModuleLoader__.load({
       const [reviewNote, setReviewNote] = useState('')
       const [inlineTarget, setInlineTarget] = useState('')
       const [runLog, setRunLog] = useState(null)
+      const [searchQuery, setSearchQuery] = useState('')
+      const [searchResults, setSearchResults] = useState(null)
+      const [commits, setCommits] = useState(null)
+      const [notifications, setNotifications] = useState(null)
 
       const [publishDir, setPublishDir] = useState('')
       const [report, setReport] = useState(null)
@@ -522,8 +526,39 @@ window.__ModuleLoader__.load({
         })
       }
 
-      const toggleIssue = (item) => {
+      const runCodeSearch = () => {
+        if (!searchQuery.trim()) {
+          setError('先输入搜索词')
+          return
+        }
         const ref = repoRef()
+        void run('search', async () => {
+          setSearchResults(await api('search/code', { q: searchQuery.trim(), ...(ref || {}) }))
+        })
+      }
+
+      const loadCommits = () => {
+        const ref = repoRef()
+        if (!ref) return
+        void run('commits', async () => {
+          setCommits(await api('commits', { ...ref, limit: 20 }))
+        })
+      }
+
+      const loadNotifications = () => {
+        void run('notice', async () => {
+          setNotifications(await api('notifications', { limit: 30 }))
+        })
+      }
+
+      const readAllNotifications = () => {
+        void run('notice-read', async () => {
+          await api('notifications/read', { all: true })
+          setNotifications(await api('notifications', { limit: 30 }))
+        })
+      }
+
+      const toggleIssue = (item) => {        const ref = repoRef()
         if (!ref) return
         void run('issue', async () => {
           await api('issue/update', { ...ref, number: item.number, state: item.state === 'open' ? 'closed' : 'open' })
@@ -990,7 +1025,18 @@ window.__ModuleLoader__.load({
                     }, '撤销用户授权')
                   : null,
               ),
-              authMessage ? h('p', { style: S.notice }, authMessage) : null,
+              authMessage ? h('p', { style: /失败|没有|拒绝|过期|不能|需要/.test(authMessage) ? S.warn : S.notice }, authMessage) : null,
+              status && status.app && status.app.slug
+                ? h('p', { style: S.notice },
+                  'App 设置页（Device Flow / 回调地址都在这里）：',
+                  h('a', {
+                    href: `https://github.com/settings/apps/${status.app.slug}`,
+                    target: '_blank',
+                    rel: 'noreferrer',
+                    style: { color: 'var(--dsw-alias-brand-primary)', overflowWrap: 'anywhere' },
+                  }, `github.com/settings/apps/${status.app.slug}`),
+                )
+                : null,
               device
                 ? h('p', { style: S.notice },
                   '在浏览器打开 ',
@@ -1000,6 +1046,16 @@ window.__ModuleLoader__.load({
                   ' 并确认。插件会自动轮询结果。',
                 )
                 : null,
+              h('p', { style: S.notice },
+                '按钮没反应？直接打开这个页面授权（不依赖面板）：',
+                h('br'),
+                h('a', {
+                  href: '/github-console/device',
+                  target: '_blank',
+                  rel: 'noreferrer',
+                  style: { color: 'var(--dsw-alias-brand-primary)', overflowWrap: 'anywhere' },
+                }, `${typeof window !== 'undefined' ? window.location.origin : ''}/github-console/device`),
+              ),
               status && status.auth && status.auth.capabilities
                 ? h('div', { style: { marginTop: 6 } },
                   h('div', { style: S.meta }, '当前连接的能力'),
@@ -1103,6 +1159,34 @@ window.__ModuleLoader__.load({
               h('input', { style: S.input, value: repoQuery, placeholder: '按 owner/name 过滤', onChange: (event) => setRepoQuery(event.target.value), onKeyDown: (event) => { if (event.key === 'Enter') void loadRepos() } }),
               h('button', { style: S.button, disabled: busy === 'repos', onClick: loadRepos }, busy === 'repos' ? '查询中…' : '查询'),
             ),
+            h('div', { style: { display: 'flex', gap: 6, marginBottom: 8, flexWrap: 'wrap' } },
+              h('input', { style: { ...S.input, flex: 1, minWidth: 180 }, value: searchQuery, placeholder: '代码搜索（需要用户连接；按当前仓库限定）', onChange: (event) => setSearchQuery(event.target.value), onKeyDown: (event) => { if (event.key === 'Enter') runCodeSearch() } }),
+              h('button', { style: S.button, disabled: busy === 'search', onClick: runCodeSearch }, busy === 'search' ? '搜索中…' : '搜索'),
+              h('button', { style: S.button, disabled: busy === 'commits', onClick: loadCommits }, busy === 'commits' ? '读取中…' : '提交历史'),
+            ),
+            searchResults
+              ? h('div', { style: S.card },
+                h('strong', { style: { fontSize: 13 } }, `代码搜索：${searchResults.total} 条`),
+                searchResults.items.map((item) =>
+                  h('div', { key: item.sha + item.path, style: S.row },
+                    h('span', { style: S.name }, item.path),
+                    h('span', { style: S.meta }, item.repo),
+                  ),
+                ),
+              )
+              : null,
+            commits
+              ? h('div', { style: S.card },
+                h('strong', { style: { fontSize: 13 } }, `提交历史（${commits.items.length}）`),
+                commits.items.map((item) =>
+                  h('div', { key: item.sha, style: S.row },
+                    h('span', { style: { ...S.meta, width: 64 } }, item.short),
+                    h('span', { style: S.name }, item.message),
+                    h('span', { style: S.meta }, `${item.author} · ${(item.date || '').slice(0, 10)}`),
+                  ),
+                ),
+              )
+              : null,
             !reposLoaded
               ? h('p', { style: S.notice }, '点「查询」列出 App 安装范围内的仓库。')
               : repos.length === 0
@@ -1178,6 +1262,27 @@ window.__ModuleLoader__.load({
             inbox.errors && inbox.errors.length
               ? inbox.errors.map((item, index) => h('div', { key: index, style: S.warn }, item))
               : null,
+            h('div', { style: S.card },
+              h('div', { style: { ...S.line, justifyContent: 'space-between' } },
+                h('strong', { style: { fontSize: 13 } }, '通知'),
+                h('div', { style: { display: 'flex', gap: 6 } },
+                  h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, disabled: busy === 'notice', onClick: loadNotifications }, '拉取'),
+                  h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, disabled: busy === 'notice-read', onClick: readAllNotifications }, '全部已读'),
+                ),
+              ),
+              h('p', { style: S.notice }, '通知只有「个人访问令牌 / 环境变量」连接能读；GitHub 不对 App 令牌开放这个接口。'),
+              notifications
+                ? notifications.items.length
+                  ? notifications.items.map((item) =>
+                    h('div', { key: item.id, style: S.row },
+                      h('span', { style: { ...S.meta, width: 64 } }, item.reason),
+                      h('span', { style: S.name }, item.title || item.type),
+                      h('span', { style: S.meta }, item.repo),
+                    ),
+                  )
+                  : h('p', { style: S.notice }, `没有未读通知（${notifications.count} 条）`)
+                : null,
+            ),
             inbox.issues
               ? h('div', { style: S.card },
                 h('strong', { style: { fontSize: 13 } }, `Issues (${inbox.issues.returned})`),
