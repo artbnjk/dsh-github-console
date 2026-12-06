@@ -16,4 +16,4 @@ jobs:
       - name: Bundle consistency
         run: node scripts/check.mjs
       - name: Unit tests
-        run: node --test test/
+        run: node --test test/pure.test.mjs test/collect.test.mjs

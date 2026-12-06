@@ -1,6 +1,6 @@
 {
   "name": "dsh-github-console",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "type": "module",
   "license": "MIT",
   "description": "GitHub console for DeepSeek Harness: GitHub App sign-in, repository browsing, issues/pulls/CI, plugin publishing with market checks, npm release via GitHub Actions, and a self-hosted market index",
@@ -24,7 +24,7 @@
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
-  "scripts": { "test": "node --test test/" },
+  "scripts": { "test": "node --test test/pure.test.mjs test/collect.test.mjs" },
   "files": ["lib", "test", "scripts", ".github",
     "index.js",
     "client.js",
