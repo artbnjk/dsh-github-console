@@ -25,7 +25,7 @@ import { promises as dnsPromises, Resolver } from 'node:dns'
 import { capabilityFor, isDeniedFile, isProtectedRemotePath, marketIndexDocument, unzipEntries } from './lib/pure.mjs'
 import { collectFiles } from './lib/collect.mjs'
 
-const PLUGIN_VERSION = '0.7.0'
+const PLUGIN_VERSION = '0.7.1'
 const APP_CRED = 'github-console/app'
 const INSTALL_CRED = 'github-console/install'
 const BRIDGE_CRED = 'github-console/bridge'
@@ -2482,6 +2482,22 @@ async function pushViaPullRequest(gh, owner, repo, branch, files, message, optio
     if (!merged) mergeNote = (result && result.message) || ''
   } catch (error) {
     mergeNote = errorMessage(error)
+  }
+  if (merged) {
+    // The topic branch served its purpose; leaving one per release clutters it.
+    await gh.call(`${base}/git/refs/heads/${encodeURIComponent(head)}`, { method: 'DELETE' }).catch(() => {})
+    // Also drop topic branches from earlier runs that are fully in the base.
+    const stale = await gh.call(`${base}/git/matching-refs/heads/dsh-publish/`).catch(() => [])
+    for (const item of Array.isArray(stale) ? stale : []) {
+      const name = String(item.ref || '').replace('refs/heads/', '')
+      if (!name) continue
+      const diff = await gh
+        .call(`${base}/compare/${encodeURIComponent(branch)}...${encodeURIComponent(name)}`)
+        .catch(() => null)
+      if (diff && (diff.status === 'identical' || diff.status === 'behind')) {
+        await gh.call(`${base}/git/refs/heads/${encodeURIComponent(name)}`, { method: 'DELETE' }).catch(() => {})
+      }
+    }
   }
   return {
     head,
