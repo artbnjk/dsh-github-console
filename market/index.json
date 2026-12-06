@@ -6,8 +6,8 @@
   "plugins": [
     {
       "name": "dsh-github-console",
-      "title": "GitHub 控制台",
-      "description": "在 DSH 侧栏里管理 GitHub 仓库、提交文件、看 Issue/PR/Actions；发布到 GitHub 并打包成 Release 附件分发（不需要 npm），自带市场索引与一键接入。",
+      "title": "dsh-github-console",
+      "description": "GitHub console for DeepSeek Harness: GitHub App sign-in, repository browsing, issues/pulls/CI, plugin publishing with market checks, npm release via GitHub Actions, and a self-hosted market index",
       "icon": "../icon.svg",
       "author": "artbnjk",
       "repository": {
@@ -26,11 +26,11 @@
       "versions": [
         {
           "version": "0.2.6",
-          "publishTimestamp": 1796534216,
+          "publishTimestamp": 1796534315,
           "source": {
             "type": "git",
             "url": "https://github.com/artbnjk/dsh-github-console",
-            "commit": "89133304fecb06b9cbbfb72777fa00180c447ee9"
+            "commit": "34f9f3632df170407683e5af4dee7aac936f0e45"
           },
           "engines": {
             "dsh": ">=0.2.1-rc.4"
