@@ -17,4 +17,5 @@
         npmUser: 'artbnjk'
         authMode: 'auto'
         patEnvName: 'GITHUB_TOKEN'
+        publishMode: 'pr'  # TEMP: PR-mode test
         readOnly: false

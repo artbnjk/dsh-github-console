@@ -25,7 +25,7 @@ import { promises as dnsPromises, Resolver } from 'node:dns'
 import { capabilityFor, isDeniedFile, isProtectedRemotePath, marketIndexDocument, unzipEntries } from './lib/pure.mjs'
 import { collectFiles } from './lib/collect.mjs'
 
-const PLUGIN_VERSION = '0.6.3'
+const PLUGIN_VERSION = '0.7.0'
 const APP_CRED = 'github-console/app'
 const INSTALL_CRED = 'github-console/install'
 const BRIDGE_CRED = 'github-console/bridge'
@@ -205,7 +205,10 @@ function normalizeConfig(raw) {
         : 'market/index.json',
     npmUser: typeof config.npmUser === 'string' ? config.npmUser.trim() : '',
     // Connection selection: 'auto' prefers App, then PAT, then the environment.
-    authMode: ['auto', 'app', 'pat', 'env'].includes(config.authMode) ? config.authMode : 'auto',
+    authMode: ['auto', 'app', 'oauth', 'pat', 'env'].includes(config.authMode) ? config.authMode : 'auto',
+    // Publishing path: 'auto' switches to a pull request when the branch is
+    // protected, 'direct' always pushes, 'pr' always goes through a PR.
+    publishMode: ['auto', 'direct', 'pr'].includes(config.publishMode) ? config.publishMode : 'auto',
     patEnvName: typeof config.patEnvName === 'string' && config.patEnvName ? config.patEnvName : 'GITHUB_TOKEN',
     readOnly: config.readOnly === true,
   }
@@ -2408,8 +2411,91 @@ async function pushFiles(gh, owner, name, branch, files, message) {
   }
 }
 
-async function mergeTopics(gh, owner, name, topics) {
-  const repo = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`
+/** Whether direct pushes to this branch are refused by a protection rule. */
+async function branchProtection(gh, owner, repo, branch) {
+  try {
+    const body = await gh.call(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches/${encodeURIComponent(branch)}/protection`)
+    return { protected: true, body }
+  } catch (error) {
+    if (error && error.status === 404) return { protected: false }
+    return { protected: null, error: errorMessage(error) }
+  }
+}
+
+/**
+ * Publishing onto a protected branch: commit to a topic branch, open a pull
+ * request and squash-merge it. When the repository requires reviews the merge is
+ * refused and the caller reports the PR instead of pretending it shipped.
+ */
+async function pushViaPullRequest(gh, owner, repo, branch, files, message, options = {}) {
+  const base = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`
+  const ref = await gh.call(`${base}/git/ref/heads/${encodeURIComponent(branch)}`)
+  const baseCommit = ref && ref.object ? ref.object.sha : ''
+  if (!baseCommit) throw new Error(`读不到 ${branch} 的最新提交`)
+  const head = `dsh-publish/v${options.version || 'next'}-${Date.now().toString(36)}`
+
+  const blobs = await Promise.all(
+    files.map(async (file) => {
+      const blob = await gh.call(`${base}/git/blobs`, { method: 'POST', body: { content: file.content.toString('base64'), encoding: 'base64' } })
+      return blob.sha
+    }),
+  )
+  const entries = files.map((file, index) => ({ path: file.path, mode: file.mode || '100644', type: 'blob', sha: blobs[index] }))
+  let deleted = 0
+  const remote = await gh.call(`${base}/git/trees/${baseCommit}?recursive=1`).catch(() => null)
+  if (remote && Array.isArray(remote.tree)) {
+    const local = new Set(files.map((file) => file.path))
+    const stale = remote.tree
+      .filter((item) => item.type === 'blob' && !local.has(item.path) && !isDeniedFile(item.path) && !isProtectedRemotePath(item.path))
+      .map((item) => item.path)
+    deleted = stale.length
+    for (const filePath of stale) entries.push({ path: filePath, mode: '100644', type: 'blob', sha: null })
+  }
+  const tree = await gh.call(`${base}/git/trees`, { method: 'POST', body: { tree: entries, base_tree: baseCommit } })
+  const commit = await gh.call(`${base}/git/commits`, { method: 'POST', body: { message, tree: tree.sha, parents: [baseCommit] } })
+  await gh.call(`${base}/git/refs`, { method: 'POST', body: { ref: `refs/heads/${head}`, sha: commit.sha } })
+
+  const open = await gh
+    .call(`${base}/pulls?state=open&head=${encodeURIComponent(`${owner}:${head}`)}&per_page=1`)
+    .catch(() => [])
+  let pull = Array.isArray(open) && open.length ? open[0] : null
+  if (!pull) {
+    pull = await gh.call(`${base}/pulls`, {
+      method: 'POST',
+      body: {
+        title: options.title || message,
+        head,
+        base: branch,
+        body: `${options.notes ? `${options.notes}\n\n` : ''}由 DSH GitHub 控制台自动打开：\`${branch}\` 有分支保护，改为 PR 合并。`,
+      },
+    })
+  }
+
+  let merged = false
+  let mergeNote = ''
+  try {
+    const result = await gh.call(`${base}/pulls/${pull.number}/merge`, {
+      method: 'PUT',
+      body: { merge_method: 'squash', commit_title: `${options.title || message} (#${pull.number})` },
+    })
+    merged = Boolean(result && result.merged)
+    if (!merged) mergeNote = (result && result.message) || ''
+  } catch (error) {
+    mergeNote = errorMessage(error)
+  }
+  return {
+    head,
+    prNumber: pull.number,
+    prUrl: pull.html_url,
+    merged,
+    mergeNote,
+    commit: merged && pull.merge_commit_sha ? pull.merge_commit_sha : commit.sha,
+    files: files.length,
+    deleted,
+  }
+}
+
+async function mergeTopics(gh, owner, name, topics) {  const repo = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`
   const current = await gh.call(`${repo}/topics`, { headers: { Accept: 'application/vnd.github+json' } })
   const existing = Array.isArray(current.names) ? current.names : []
   const merged = Array.from(new Set([...existing, ...topics].map((item) => String(item).toLowerCase())))
@@ -2991,6 +3077,10 @@ function createJobStore() {
       finishedAt: null,
       ok: null,
       target: meta,
+      commit: null,
+      releaseUrl: null,
+      prUrl: null,
+      market: null,
       steps: [
         { id: 'preflight', title: '体检', state: 'pending', detail: '' },
         { id: 'repo', title: '确认仓库', state: 'pending', detail: '' },
@@ -3053,18 +3143,44 @@ async function runPublish({ job, gh, cfg, dir, owner, repo, version, notes, opts
   }
 
   const branch = opts.branch || cfg.publishBranch
+  const mode = cfg.publishMode || 'auto'
+  let pushed = null
+  let pendingPull = null
   try {
     const collected = await collectFiles(path.resolve(dir), cfg.maxPushBytes)
-    const pushed = await pushFiles(gh, owner, repo, branch, collected.files, opts.message || `chore(release): v${semver}`)
-    step(job, 'push').state = 'done'
-    step(job, 'push').detail =
-      `${pushed.files} 个文件 → ${branch} @ ${pushed.commit.slice(0, 7)}` +
-      (pushed.deleted ? `，删除远端 ${pushed.deleted} 个过期文件` : '') +
-      (pushed.modeChecked
-        ? `，执行位已校验 ${pushed.modeChecked} 个${pushed.modeMismatch ? `（其中 ${pushed.modeMismatch} 个仍是 100644）` : ''}`
-        : '') +
-      (pushed.firstCommit ? '（仓库原本为空，这是首个提交）' : '')
-    job.commit = pushed.commit
+    let protectedBranch = mode === 'pr'
+    if (mode === 'auto') {
+      const protection = await branchProtection(gh, owner, repo, branch)
+      protectedBranch = protection.protected === true
+      if (protectedBranch) {
+        step(job, 'push').detail = `${branch} 有分支保护，改走 PR 流程`
+      }
+    }
+    if (protectedBranch) {
+      const viaPr = await pushViaPullRequest(gh, owner, repo, branch, collected.files, opts.message || `chore(release): v${semver}`, {
+        version: semver,
+        notes,
+        title: opts.title || `chore(release): v${semver}`,
+      })
+      step(job, 'push').state = 'done'
+      step(job, 'push').detail =
+        `${viaPr.files} 个文件 → PR #${viaPr.prNumber}（${viaPr.merged ? '已自动合并' : '等待评审'}）` +
+        (viaPr.deleted ? `，删除远端 ${viaPr.deleted} 个过期文件` : '')
+      job.commit = viaPr.commit
+      job.prUrl = viaPr.prUrl
+      if (!viaPr.merged) pendingPull = viaPr
+    } else {
+      pushed = await pushFiles(gh, owner, repo, branch, collected.files, opts.message || `chore(release): v${semver}`)
+      step(job, 'push').state = 'done'
+      step(job, 'push').detail =
+        `${pushed.files} 个文件 → ${branch} @ ${pushed.commit.slice(0, 7)}` +
+        (pushed.deleted ? `，删除远端 ${pushed.deleted} 个过期文件` : '') +
+        (pushed.modeChecked
+          ? `，执行位已校验 ${pushed.modeChecked} 个${pushed.modeMismatch ? `（其中 ${pushed.modeMismatch} 个仍是 100644）` : ''}`
+          : '') +
+        (pushed.firstCommit ? '（仓库原本为空，这是首个提交）' : '')
+      job.commit = pushed.commit
+    }
   } catch (error) {
     step(job, 'push').state = 'failed'
     step(job, 'push').detail = errorMessage(error)
@@ -3080,6 +3196,25 @@ async function runPublish({ job, gh, cfg, dir, owner, repo, version, notes, opts
     // not request — the release itself is already done at this point.
     step(job, 'topics').state = 'done'
     step(job, 'topics').detail = `已跳过（可选权限 Administration: write）：${errorMessage(error)}`
+  }
+
+  if (pendingPull) {
+    // The commit only exists on the topic branch: a tag now would point at code
+    // that is not on the publish branch yet, so the release waits for the merge.
+    step(job, 'release').state = 'done'
+    step(job, 'release').detail = `等 PR #${pendingPull.prNumber} 合并后再发 Release：${pendingPull.prUrl}`
+    job.releaseUrl = null
+    try {
+      const probe = await probeMarket({ name: pkgName, owner, repo, version: semver }, gh, cfg)
+      step(job, 'market').state = 'done'
+      step(job, 'market').detail = `（PR 未合并，暂不统计）${probe.results.map((item) => `${item.id}:${item.state}`).join(' · ')}`
+      job.market = probe
+    } catch (error) {
+      step(job, 'market').state = 'failed'
+      step(job, 'market').detail = errorMessage(error)
+    }
+    const failedPending = job.steps.some((item) => item.state === 'failed')
+    return finish(!failedPending)
   }
 
   try {
