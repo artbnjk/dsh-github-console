@@ -1,4 +1,12 @@
 {
+  "批量操作（已选 {0} 条）": "Batch actions ({0} selected)",
+  "打标签": "Add labels",
+  "批量评论": "Comment",
+  "重跑流水线": "Re-run workflows",
+  "清除选择": "Clear selection",
+  "勾选下面的 Issue / 运行条目后在这里执行；一次最多 50 条，逐条串行、每条都过同一守卫并留痕，单条失败不影响其余。": "Tick issues or runs below, then act here. At most 50 targets per call: items run one at a time, each passing the same guard and audit trail, and one failure never stops the rest.",
+  "{0}：成功 {1} / 失败 {2}": "{0}: {1} succeeded / {2} failed",
+  "失败": "failed",
   "审计": "Audit",
   "全部": "All",
   "仅被拒绝": "Refused only",

@@ -326,6 +326,8 @@ window.__ModuleLoader__.load({
       const [notifications, setNotifications] = useState(null)
       const [audit, setAudit] = useState(null)
       const [auditFilter, setAuditFilter] = useState('all')
+      const [selected, setSelected] = useState({})
+      const [batchResult, setBatchResult] = useState(null)
 
       const [publishDir, setPublishDir] = useState('')
       const [report, setReport] = useState(null)
@@ -628,6 +630,50 @@ window.__ModuleLoader__.load({
         })
       }
 
+      const toggleSelected = (kind, id, title) => {
+        setSelected((prev) => {
+          const key = `${kind}:${id}`
+          const next = { ...prev }
+          if (next[key]) delete next[key]
+          else next[key] = { kind, id, title }
+          return next
+        })
+      }
+
+      const runBatchOp = (op) => {
+        const ref = repoRef()
+        if (!ref) return
+        const items = Object.values(selected)
+        if (!items.length) {
+          setError('先勾选要处理的条目')
+          return
+        }
+        const params = {}
+        if (op === 'label') {
+          const raw = window.prompt('标签，逗号分隔', 'triage')
+          if (!raw) return
+          params.labels = raw
+            .split(',')
+            .map((item) => item.trim())
+            .filter(Boolean)
+          if (!params.labels.length) return
+        }
+        if (op === 'comment') {
+          const body = window.prompt('评论内容')
+          if (!body || !body.trim()) return
+          params.body = body
+        }
+        const preview = items.slice(0, 10).map((item) => item.title || item.id).join('\n')
+        const more = items.length > 10 ? `\n… 以及另外 ${items.length - 10} 条` : ''
+        if (!window.confirm(`${op} · ${items.length} 条：\n${preview}${more}`)) return
+        const targets = items.map((item) =>
+          item.kind === 'run' ? { ...ref, runId: item.id } : { ...ref, number: item.id },
+        )
+        void run('batch', async () => {
+          setBatchResult(await api('batch', { op, targets, params }))
+          setSelected({})
+        })
+      }
       const loadAudit = (filter) => {
         const mode = filter || auditFilter
         setAuditFilter(mode)
@@ -1371,11 +1417,43 @@ window.__ModuleLoader__.load({
                   : h('p', { style: S.notice }, tf(t('没有未读通知（{0} 条）'), notifications.count))
                 : null,
             ),
+            h('div', { style: S.card },
+              h('div', { style: { ...S.line, justifyContent: 'space-between' } },
+                h('strong', { style: { fontSize: 13 } }, tf(t('批量操作（已选 {0} 条）'), String(Object.keys(selected).length))),
+                h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+                  h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, onClick: () => runBatchOp('label') }, t('打标签')),
+                  h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, onClick: () => runBatchOp('close') }, t('关闭')),
+                  h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, onClick: () => runBatchOp('reopen') }, t('重开')),
+                  h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, onClick: () => runBatchOp('comment') }, t('批量评论')),
+                  h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, onClick: () => runBatchOp('rerun') }, t('重跑流水线')),
+                  h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, onClick: () => setSelected({}) }, t('清除选择')),
+                ),
+              ),
+              h('p', { style: S.notice }, t('勾选下面的 Issue / 运行条目后在这里执行；一次最多 50 条，逐条串行、每条都过同一守卫并留痕，单条失败不影响其余。')),
+              batchResult
+                ? h('div', null,
+                  h('p', { style: batchResult.failed ? S.warn : S.notice },
+                    tf(t('{0}：成功 {1} / 失败 {2}'), batchResult.op, String(batchResult.ok), String(batchResult.failed)),
+                  ),
+                  batchResult.results.map((item, index) =>
+                    h('div', { key: `${item.target}-${index}`, style: S.row },
+                      h('span', { style: S.name }, item.target),
+                      h('span', { style: S.meta }, item.ok ? item.detail : `${t('失败')} · ${item.detail}`),
+                    ),
+                  ),
+                )
+                : null,
+            ),
             inbox.issues
               ? h('div', { style: S.card },
                 h('strong', { style: { fontSize: 13 } }, `Issues (${inbox.issues.returned})`),
                 inbox.issues.items.map((item) =>
                   h('div', { key: item.number, style: S.row },
+                    h('input', {
+                      type: 'checkbox',
+                      checked: Boolean(selected[`issue:${item.number}`]),
+                      onChange: () => toggleSelected('issue', item.number, `#${item.number} ${item.title}`),
+                    }),
                     h('span', { style: { ...S.meta, width: 46 } }, `#${item.number}`),
                     h('span', { style: S.name }, item.title),
                     h('span', { style: S.meta }, item.isPullRequest ? 'PR' : item.user),
@@ -1401,6 +1479,11 @@ window.__ModuleLoader__.load({
                 h('strong', { style: { fontSize: 13 } }, `Actions (${inbox.runs.items.length})`),
                 inbox.runs.items.map((item) =>
                   h('div', { key: item.id, style: S.row },
+                    h('input', {
+                      type: 'checkbox',
+                      checked: Boolean(selected[`run:${item.id}`]),
+                      onChange: () => toggleSelected('run', item.id, `run ${item.id} ${item.name}`),
+                    }),
                     h('span', { style: S.name }, item.name),
                     h('span', { style: S.meta }, `${item.status}${item.conclusion ? ` / ${item.conclusion}` : ''}`),
                     h('span', { style: S.meta }, item.branch || ''),

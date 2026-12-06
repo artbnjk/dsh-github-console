@@ -25,7 +25,7 @@ import { promises as dnsPromises, Resolver } from 'node:dns'
 import { capabilityFor, isDeniedFile, isProtectedRemotePath, marketIndexDocument, unzipEntries } from './lib/pure.mjs'
 import { collectFiles } from './lib/collect.mjs'
 
-const PLUGIN_VERSION = '0.8.1'
+const PLUGIN_VERSION = '0.8.2'
 const APP_CRED = 'github-console/app'
 const INSTALL_CRED = 'github-console/install'
 const BRIDGE_CRED = 'github-console/bridge'
@@ -1776,6 +1776,63 @@ function createGithub(ctx, cfg, transport) {
     return { ok: true, runId }
   }
 
+  const BATCH_OPS = ['label', 'close', 'reopen', 'comment', 'rerun']
+
+  /**
+   * Sequential batch execution. Every item goes through call(), so the readOnly
+   * guard, the capability check and the audit trail apply exactly as they do for
+   * a single action; one failing target never aborts the rest.
+   */
+  async function runBatch(options = {}) {
+    const op = String(options.op || '')
+    if (!BATCH_OPS.includes(op)) throw new Error(`op 必须是 ${BATCH_OPS.join(' / ')}`)
+    const targets = Array.isArray(options.targets) ? options.targets.slice(0, 50) : []
+    if (!targets.length) throw new Error('targets 不能为空')
+    if (targets.length === 50 && Array.isArray(options.targets) && options.targets.length > 50) {
+      throw new Error('一次最多 50 个目标，请分批执行')
+    }
+    const params = options.params && typeof options.params === 'object' ? options.params : {}
+    const delayMs = Number.isFinite(options.delayMs) ? Math.max(0, Math.min(2000, options.delayMs)) : 300
+    if (op === 'label' && (!Array.isArray(params.labels) || !params.labels.length)) throw new Error('label 需要 params.labels')
+    if (op === 'comment' && !String(params.body || '').trim()) throw new Error('comment 需要 params.body')
+    const results = []
+    for (const [index, target] of targets.entries()) {
+      if (index && delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs))
+      const owner = String(target.owner || '')
+      const name = String(target.name || target.repo || '')
+      const number = Number(target.number || 0)
+      const runId = Number(target.runId || 0)
+      const label = runId ? `${owner}/${name} run ${runId}` : `${owner}/${name}#${number}`
+      try {
+        if (!owner || !name) throw new Error('缺少 owner/repo')
+        const repo = repoPath(owner, name)
+        let detail = ''
+        if (op === 'label') {
+          const labels = params.labels.map(String)
+          await call(`${repo}/issues/${number}/labels`, { method: 'POST', body: { labels } })
+          detail = labels.join(', ')
+        } else if (op === 'close' || op === 'reopen') {
+          if (!number) throw new Error('缺少 issue 编号')
+          await call(`${repo}/issues/${number}`, { method: 'PATCH', body: { state: op === 'close' ? 'closed' : 'open' } })
+          detail = op === 'close' ? 'closed' : 'reopened'
+        } else if (op === 'comment') {
+          if (!number) throw new Error('缺少 issue 编号')
+          await call(`${repo}/issues/${number}/comments`, { method: 'POST', body: { body: String(params.body) } })
+          detail = 'comment posted'
+        } else if (op === 'rerun') {
+          if (!runId) throw new Error('缺少 runId')
+          await call(`${repo}/actions/runs/${runId}/rerun`, { method: 'POST' })
+          detail = 'rerun requested'
+        }
+        results.push({ target: label, ok: true, detail })
+      } catch (error) {
+        results.push({ target: label, ok: false, detail: errorMessage(error) })
+      }
+    }
+    const ok = results.filter((item) => item.ok).length
+    return { op, total: results.length, ok, failed: results.length - ok, results }
+  }
+
   async function listNotifications(options = {}) {
     const query = new URLSearchParams({ per_page: String(Math.min(100, options.limit || 30)) })
     if (options.all) query.set('all', 'true')
@@ -1856,8 +1913,7 @@ function createGithub(ctx, cfg, transport) {
     }
   }
 
-  async function compareRefs(owner, name, base, head) {
-    const repo = repoPath(owner, name)
+  async function compareRefs(owner, name, base, head) {    const repo = repoPath(owner, name)
     if (!base || !head) throw new Error('需要 base 与 head')
     const json = await call(`${repo}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`)
     return {
@@ -2109,6 +2165,7 @@ function createGithub(ctx, cfg, transport) {
     listReleases,
     listCommits,
     compareRefs,
+    runBatch,
   }
 }
 
@@ -3594,9 +3651,6 @@ export function apply(ctx, rawConfig) {
       await appendAudit({ action: 'auth.pat-clear', account: '', detail: '' })
       return sendJson(response, 200, { ok: true })
     }
-    if (route === 'POST /github-console/api/audit') {
-      return sendJson(response, 200, { path: auditPath(), items: await readAudit(args.limit || 50) })
-    }
     if (route === 'POST /github-console/api/status') {
       return sendJson(response, 200, { ...(await gh.status()), bridge: bridgeStatus() })
     }
@@ -3646,6 +3700,9 @@ export function apply(ctx, rawConfig) {
           gh.writeFile(args.owner, args.name, args.path, args.text, args.message, args.sha, args.ref),
         ),
       )
+    }
+    if (route === 'POST /github-console/api/batch') {
+      return sendJson(response, 200, await gh.runBatch(args))
     }
     if (route === 'POST /github-console/api/audit') {
       const items = await readAudit(args)
@@ -4729,6 +4786,48 @@ export function apply(ctx, rawConfig) {
     output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
     async execute(args, exec) {
       return marketReadiness(gh, cfg, { owner: args.owner, repo: args.repo, dir: resolveDir(args.dir, exec) })
+    },
+  })
+
+  register({
+    name: 'gh_batch',
+    description:
+      'Run one action over many issues, pull requests or workflow runs, sequentially with a short delay. Every item goes through the same read-only guard, capability check and audit trail; a failing item never aborts the rest. At most 50 targets per call. Confirm with the user first: pass confirm: true.',
+    parameters: {
+      type: 'object',
+      properties: {
+        op: { type: 'string', enum: ['label', 'close', 'reopen', 'comment', 'rerun'] },
+        targets: {
+          type: 'array',
+          maxItems: 50,
+          items: {
+            type: 'object',
+            properties: {
+              owner: { type: 'string' },
+              name: { type: 'string' },
+              number: { type: 'integer', description: 'Issue or pull request number' },
+              runId: { type: 'integer', description: 'Workflow run id, for op=rerun' },
+            },
+            required: ['owner', 'name'],
+          },
+        },
+        params: {
+          type: 'object',
+          properties: {
+            labels: { type: 'array', items: { type: 'string' } },
+            body: { type: 'string' },
+          },
+        },
+        delayMs: { type: 'integer', minimum: 0, maximum: 2000, description: 'Pause between items, default 300' },
+        confirm: { type: 'boolean', description: 'Must be true' },
+      },
+      required: ['op', 'targets', 'confirm'],
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
+    async execute(args) {
+      if (args.confirm !== true) throw new Error('批量操作需要确认：传 confirm: true')
+      return gh.runBatch(args)
     },
   })
 
