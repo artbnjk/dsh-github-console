@@ -1,5 +1,7 @@
 # GitHub 控制台（dsh-github-console）
 
+[English](README.en.md) | 中文
+
 DSH 的 GitHub 插件：在你自己的账号下注册一个私有 GitHub App，然后用左侧栏面板或 Agent 工具完成仓库浏览、文件读写、Issue / PR / Actions 查看，把本地插件发布到 GitHub，并在 GitHub Actions 里发 npm、生成自建市场索引。
 
 ## 装在哪

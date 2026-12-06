@@ -1,0 +1,184 @@
+# GitHub console (dsh-github-console)
+
+English | [中文](README.md)
+
+A GitHub plugin for DSH: register a private GitHub App under your own account, then use a sidebar panel or agent tools to browse repositories, read and write files, review issues / pull requests / Actions, publish local plugins to GitHub, release to npm from GitHub Actions, and generate a self-hosted market index.
+
+## Where it lives
+
+- Sidebar entry **GitHub console** → the main panel (Status / Repositories / Inbox / Publish / Market / Board / Audit)
+- A section with the same name in Settings → the same panel
+- The repositories tab opens files and commits edits straight to the default branch (sha conflict protection, no automatic pull request)
+- Agent tools (**40**, checked against the code): gh_status, gh_auth, gh_audit, gh_repos, gh_tree, gh_file_read, gh_file_write, gh_issues, gh_issue_create, gh_issue_comment, gh_pulls, gh_pull_create, gh_pull_merge, gh_pull_detail, gh_pull_comment, gh_pull_review, gh_issue_update, gh_actions, gh_actions_rerun, gh_actions_log, gh_workflows, gh_workflow_dispatch, gh_notifications, gh_notifications_read, gh_code_search, gh_releases, gh_commits, gh_compare, gh_batch, gh_board, plugin_discover, plugin_preflight, plugin_publish, plugin_publish_status, plugin_release_asset, plugin_npm_publish, plugin_market_index, plugin_market_attach, plugin_market_probe, plugin_market_readiness
+- Five connection kinds: GitHub App installation, App user authorization (OAuth callback), **device-code authorization (Device Flow)**, personal access token, environment variable
+
+## First open: no sign-in required
+
+The panel scans your workspace for plugin directories declaring `dsh.bundle.patch` and runs the checks on request — **scanning and checking read local files only; nothing is uploaded and no GitHub account is needed**. If the scan misses your checkout, type a parent directory and scan again.
+
+After the checks pass, the publish wizard asks three things: the plugin to publish, the account to publish to, and the repository name (defaults to the `package.json` name). Branch, release notes and npm publishing live under Advanced.
+
+## Publishing to npm (guided, runs in GitHub Actions)
+
+Click **Check state** under Publish → Advanced → npm. The panel tells you which step you are on and gives the button and copyable values for it:
+
+| State | Panel shows | You do |
+|---|---|---|
+| `needs-first-publish` | "First: publish once on npm" plus three steps | create an npm granular token → open the Secrets page → add a secret named `NPM_TOKEN` (copy button in the panel) → click "Generate the workflow and publish" |
+| `ready` | "Ready" plus five values, each with a Copy button | fill Provider / user / repository / workflow file / allowed action into npm's Trusted Publisher page once |
+| `needs-workflow` | workflow missing | click "Generate the workflow and publish" |
+
+Why a human step: npm only allows a trusted publisher for a package that **already exists** ([npm docs](https://docs.npmjs.com/trusted-publishers/)), and this machine has no npm. The first publish therefore goes through GitHub Actions with a token; every later version uses OIDC and no secret at all.
+
+## Installing (three ways, none needs npm)
+
+```
+# 1. git (commit-pinned, most reproducible)
+dsh plugin add git+https://github.com/artbnjk/dsh-github-console.git#<commit>
+
+# 2. Release asset (download the .tgz, unpack, then Plugins → Add plugin)
+#    version-free asset: releases/latest/download/dsh-github-console.tgz
+#    versioned asset:    releases/download/v<version>/dsh-github-console-<version>.tgz
+
+# 3. Self-hosted market index: add it under Settings → Plugins → Discover / market sources
+http://127.0.0.1:<DSH port>/github-console/market/index.json
+```
+
+## Icon and screenshots
+
+- Plugin icon: `icon.svg` (DSH accepts SVG for a plugin's own manifest).
+- Raster icons: `assets/icon-512.png`, `icon-180.png`, `icon-96.png` for catalog cards, which only accept GitHub-hosted PNG/JPEG/WebP and reject SVG or third-party image hosts.
+- Screenshots (optional): to control the order shown in catalogs, add `screenshots.json` listing 1–8 repository-relative images; without it the catalog falls back to images found in the README.
+
+## Listing on dshmarket (awesome-dsh-plugin)
+
+That is a **central catalog**: open a pull request against `awesome-dsh-plugin/awesome-dsh-plugin` with `data/plugins/<owner>__<repo>.yml`. One file is the whole submission; the READMEs are generated from `data/plugins/`, never edited by hand. The panel's "Check dshmarket listing rules" runs the rules item by item and prints a ready-to-paste entry.
+
+Difference from a self-hosted index: your own index is **your JSON pinned to a git source**, visible immediately and unmoderated; the dshmarket list is **curated** and appears after a pull request is merged. Both can coexist.
+
+## Self-hosted market index (one click)
+
+Two steps on the Market tab:
+
+1. **Generate / refresh the market index** → writes a format-1 `market/index.json` into the repository (git source plus the current commit, with icon, title, description, keywords and `engines.dsh`) and caches a copy in the credential service.
+2. **Add to the DSH market sources** → calls `pluginMarket.setIndexes` and then **reads it straight back through the market service** as proof: an entry with its default version means Discover can see it.
+
+The address is the plugin's own same-origin route `http://127.0.0.1:<port>/github-console/market/index.json`, with the icon served at `/github-console/icon.svg`, so it installs on this machine even when `raw.githubusercontent.com` or a CDN is unreachable. Share the public repository URL with other people.
+
+The market service caches for ten minutes; after refreshing the index, wait for the cache or restart to see the new version.
+
+## First connection (three steps)
+
+1. Sidebar → Status → **Register a GitHub App**. The plugin opens the local `/github-console/setup` page, which submits your manifest form to GitHub.
+2. Click **Create GitHub App** on the GitHub page (the name is editable). It returns to `/github-console/callback`, where the plugin exchanges the `code` for `id + pem` and stores them in the credential service.
+3. Click **Install App** on the callback page and install the App on your account or organization; then click **Refresh status** in the panel, and use "Select an installation" if the App is installed more than once.
+
+The manifest flow must finish within **one hour**; the `state` is single-use and valid for five minutes.
+
+## Credentials
+
+| Key | Contents | Written by |
+|---|---|---|
+| `github-console/app` | App ID, PEM private key, slug, client_id/secret | the manifest callback |
+| `github-console/install` | the selected installation | panel or tools |
+| `github-console/bridge` | bearer token for the panel API | created and persisted by the plugin |
+
+- Installation tokens are **never written to disk**: a one-hour in-memory cache, refreshed five minutes early.
+- The panel only ever sees status (configured, account, expiry); it never receives the private key or a token.
+- No hard-coded secret ships in the repository or the package; every user registers their own App.
+- Revoking: "Clear the local App credentials" removes this machine's record; delete the App itself on GitHub → Settings → Applications.
+
+## Connections (five, switchable in the panel)
+
+| Kind | How | What it can do | Cost |
+|---|---|---|---|
+| **GitHub App** (default) | register → install → select installation | repository read/write, PRs, issues, Actions, workflows; **cannot read notifications or search code** | one-hour installation token, narrowest surface |
+| **Device-code authorization** (recommended) | tick Enable Device Flow in the App settings → click "Device-code authorization" → enter the 8-character code | adds a user identity on top of the App permissions: **code search works**; notifications still do not (see below) | eight-hour user token, refreshed automatically |
+| **App user authorization (OAuth callback)** | register the callback `http://127.0.0.1:<port>/github-console/oauth/callback` in the App settings → authorize from the panel | same as device code | the callback must be re-registered when the port changes |
+| **Personal access token** | paste it in the panel; stored in the credential service, only the last four characters are shown | full user-level capability (notifications, code search, creating personal repositories) | long-lived token; use fine-grained with an expiry |
+| **Environment variable** | set `patEnvName` (default `GITHUB_TOKEN`); nothing is persisted | same as a PAT | you manage the variable |
+
+- The choice is stored under `github-console/active`; switching never drops the other connection's credential. `authMode` can pin `app|oauth|pat|env`.
+- **Notifications need a PAT or an environment token**: GitHub does not expose `/notifications` to GitHub App tokens (including App user tokens); the API answers `Resource not accessible by integration`.
+- Status → Connection shows the **capability matrix** (code read/write, PRs, issues, Actions, workflows, administration, notifications, code search); dimmed means the active connection cannot do it.
+- **Read-only downgrade**: with `readOnly: true`, **every** write request — panel route or agent tool — is refused at the single exit `gh.call()` and recorded, so no tool can bypass it.
+- **Audit trail**: each write request (method + path + connection kind + result) is appended to `$DSH_HOME/storages/dsh-github-console/audit.ndjson`, refused writes included; read it with `gh_audit` or the Audit tab.
+
+## Publishing a plugin
+
+The Publish tab needs two things: the local plugin directory (absolute, or relative to the workspace) and the target `owner/repo` (**the repository must already exist** and be granted to the App).
+
+Steps (all over the GitHub REST API: no local git, and no `npm install` / `prepare` / `postinstall` is ever executed):
+
+1. **Checks** — `package.json` (BOM tolerated), `dsh.bundle.patch`, entry files, README/LICENSE/.gitignore, secret patterns, local absolute paths, npm name/version collision, **denied file names** (`.env*`, `.npmrc`, `*.pem/key/p12` block the run), **branch protection probe**
+2. **Repository** — confirm it is reachable (otherwise a `github.com/new?name=…` link appears)
+3. **Push** — collect files (skipping `node_modules` and `.git`) and commit through blobs → tree → commit → ref. **A protected branch switches to a pull request automatically**: commit to a temporary `dsh-publish/v<version>-<ts>` branch → open a PR → squash-merge → delete the temporary branch (and prune earlier merged `dsh-publish/*`). When reviews are required the plugin does not fake a merge: it reports the PR link and **skips the release**, because a tag must not point at code outside the branch. `publishMode`: `auto` (default, follows branch protection) / `direct` / `pr`.
+   - **Delete sync**: files present remotely but not locally are deleted, except `.github/workflows/*` and `.github/dependabot.yml`, which are protected paths
+   - **Executable bit**: local executables are committed as `100755`, everything else as `100644`, and the committed tree is read back for verification
+   - **300-file ceiling**: reaching it blocks the run instead of silently truncating; oversized files count as skipped and say so
+4. **Topic** — read the existing topics, merge the configured `topic` (default `dsh-plugin`) and write them back; needs `Administration: write`, and a missing permission skips the step instead of failing the publish
+5. **Release** — `v<version>`; an existing tag is skipped with a note
+6. **Market probe** — npm, the repository topic, the release tag and every index in `config.marketIndexUrls`
+
+A failed probe is reported as `unknown`, never as unlisted — listing usually lags one to two days.
+
+npm and the market indexes are probed through the plugin's own transport, so they obey the same proxy, public-DNS and CA settings as GitHub requests.
+
+## Configuration (`config` of `cordis.patch.yml`)
+
+| Field | Default | Meaning |
+|---|---|---|
+| `baseUrl` | `https://api.github.com` | point it at GHES if needed |
+| `appName` | empty | App name; defaults to `DSH GitHub Console <random suffix>` |
+| `publishBranch` | `main` | publish target branch |
+| `publishMode` | `auto` | `auto` follows branch protection; `direct` always pushes; `pr` always opens a pull request |
+| `topic` | `dsh-plugin` | topic merged during publishing |
+| `marketIndexUrls` | `[]` | format-1 JSON indexes to probe |
+| `maxPushBytes` | `8388608` | total bytes per push |
+| `proxy` | empty | explicit proxy such as `http://127.0.0.1:7897`; when empty, `proxyPorts` and `HTTPS_PROXY` are probed |
+| `proxyPorts` | `[7897,7890,1080,...]` | local proxy ports to probe |
+| `dnsServers` | `['223.5.5.5','119.29.29.29']` | public resolvers used to bypass a polluted hosts file |
+| `bypassHosts` | `true` | resolve through public DNS instead of the hosts file |
+| `caFile` | empty | PEM to trust for a corporate proxy or GHES |
+| `requestTimeoutMs` | `20000` | per-request timeout |
+
+## Networking: works with or without a proxy
+
+The plugin chooses a route in the order **proxy → public DNS direct → system DNS direct**, remembers the route that worked, and re-probes within 30 seconds when a proxy is toggled.
+
+This exists for one common situation: after installing a GitHub accelerator (Watt Toolkit, Steam++, …) the hosts file points `api.github.com` at `127.0.0.1`, where the accelerator answers with its own certificate. Browsers trust it, Node and Electron do not, and requests fail with `fetch failed`. The plugin now resolves the real address through public DNS and connects directly, so it **works without turning the accelerator off**; `gh_status`'s `network` field shows the active route (for example `direct:public-dns`) and the resolved addresses.
+
+## Known limitations
+
+- **Creating personal repositories is outside the API**: a GitHub App installation token cannot call `POST /user/repos`. Create the repository first, or create it empty and let the plugin push.
+- **No npm on this machine**: npm publishing runs in GitHub Actions with a trusted publisher (OIDC); nothing invokes npm locally and no npm token is stored here.
+- Third-party market pull requests are not opened automatically: your awesome-dsh-plugin entry still needs one pull request from you (the panel generates the fields).
+- No webhook receiver (no public ingress here), so the inbox polls.
+- One installation at a time; switch accounts in the panel.
+- Merging a pull request or re-running CI requires an explicit `confirm: true`; they do not go through the host's approval prompt.
+- The checks are static reads: a detected secret blocks the publish and reports the line.
+- Write requests (`POST/PATCH/DELETE`) are **not retried**: a timed-out write may already have taken effect, and a retry would duplicate the issue or comment. Only reads and `PUT` (optimistic locking through the contents API `sha`) are retried.
+- The post-push executable-bit verification reads GitHub's result; local `chmod` semantics are limited on Windows, so the executable-bit unit test only really runs on Linux CI.
+
+## Tests and consistency
+
+```bash
+node scripts/check.mjs        # tool count, version, README and locale consistency, security markers
+node scripts/check-i18n.mjs   # every t('…') key exists in locale/panel-en.json and nothing is unused
+node --test test/pure.test.mjs test/collect.test.mjs
+```
+
+`test/pure.test.mjs` covers denied file names, protected paths, capability mapping for writes, the market index document (single and multiple entries, stable timestamps) and ZIP parsing — including the regression where GitHub's log archive uses data descriptors with zero lengths in the local header. `test/collect.test.mjs` covers refusing credential files, the 300-file `truncated` flag, oversized files counted as skipped, and the executable-bit mapping.
+
+## Security
+
+- The private key, installation tokens and the bridge token stay on the Host side. The panel talks to the same-origin `/github-console/api/*` with `Authorization: Bearer`; without the token the answer is 401.
+- The callback and setup routes are registered on the local web server only; no extra port is opened.
+- No error message contains credential material.
+- **One write gate**: `readOnly` and the capability check live in `gh.call()`, shared by tools and panel routes, so neither can bypass them; every write request, accepted or refused, is audited.
+- **Audit rotation**: `audit.ndjson` is renamed to `audit.ndjson.1` past 2 MB (one previous file kept), so long-running use cannot fill the disk.
+- **Rate-limit visibility**: the Status tab shows the remaining core / search / graphql quota and its reset time (read at most once a minute).
+
+## License
+
+MIT
