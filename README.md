@@ -48,7 +48,7 @@ http://127.0.0.1:<DSH 端口>/github-console/market/index.json
 
 - 插件图标：`icon.svg`（本插件的 Manifest 用 SVG，DSH 接受）。
 - 位图图标：`assets/icon-512.png`、`icon-180.png`、`icon-96.png`，供商店卡片类列表使用（它们只收 GitHub 托管的 PNG/JPEG/WebP，拒收 SVG 与第三方图床）。
-- 面板截图（真机截取，`screenshots.json` 指定顺序，1–8 张）：
+- 面板截图（真机截取，`screenshots.json` 指定顺序，1–8 张）。截图前点一下面板里的「**隐私：开**」：本机路径会显示成 `~/…`、本地插件名显示成 `@local/•••`、installation id 打码，分享出去不泄露机器信息：
 
 | 状态页 | 发布页 | 市场页 | 仓库页 |
 |---|---|---|---|

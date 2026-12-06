@@ -48,7 +48,7 @@ http://127.0.0.1:<DSH port>/github-console/market/index.json
 
 - Plugin icon: `icon.svg` (DSH accepts SVG for a plugin's own manifest).
 - Raster icons: `assets/icon-512.png`, `icon-180.png`, `icon-96.png` for catalog cards, which only accept GitHub-hosted PNG/JPEG/WebP and reject SVG or third-party image hosts.
-- Panel screenshots (captured from a real install; `screenshots.json` sets their order, 1–8 images):
+- Panel screenshots (captured from a real install; `screenshots.json` sets their order, 1–8 images). Turn on **Privacy: on** in the panel first: local paths render as `~/…`, local plugin names as `@local/•••`, and the installation id is masked, so a shared screenshot carries no machine detail:
 
 | Status | Publish | Market | Repositories |
 |---|---|---|---|

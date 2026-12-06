@@ -25,7 +25,7 @@ import { promises as dnsPromises, Resolver } from 'node:dns'
 import { capabilityFor, isDeniedFile, isProtectedRemotePath, marketIndexDocument, unzipEntries } from './lib/pure.mjs'
 import { collectFiles } from './lib/collect.mjs'
 
-const PLUGIN_VERSION = '0.9.6'
+const PLUGIN_VERSION = '0.9.7'
 const APP_CRED = 'github-console/app'
 const INSTALL_CRED = 'github-console/install'
 const BRIDGE_CRED = 'github-console/bridge'
@@ -3434,7 +3434,7 @@ export function apply(ctx, rawConfig) {
   // Panel tab remote control: the agent can ask the open panel to show a tab,
   // which is how documentation screenshots are taken without synthetic input
   // into the DSH window (that surface is closed by policy).
-  let uiTabState = { tab: '', nonce: 0 }
+  let uiTabState = { tab: '', privacy: null, nonce: 0 }
   let bridgeToken = ''
   let webAttached = false
 
@@ -3789,7 +3789,10 @@ export function apply(ctx, rawConfig) {
       // The panel polls this; a tool call bumps the nonce so the panel switches
       // once and never fights a user who clicks a tab afterwards.
       if (typeof args.tab === 'string' && args.tab) {
-        uiTabState = { tab: args.tab, nonce: Date.now() }
+        uiTabState = { ...uiTabState, tab: args.tab, nonce: Date.now() }
+      }
+      if (typeof args.privacy === 'boolean') {
+        uiTabState = { ...uiTabState, privacy: args.privacy, nonce: Date.now() }
       }
       return sendJson(response, 200, { ...uiTabState, tabs: ['status', 'repos', 'inbox', 'publish', 'market', 'board', 'audit'] })
     }
@@ -4895,13 +4898,20 @@ export function apply(ctx, rawConfig) {
           type: 'string',
           enum: ['status', 'repos', 'inbox', 'publish', 'market', 'board', 'audit'],
         },
+        privacy: {
+          type: 'boolean',
+          description: 'Mask local paths and local plugin names in the open panel, so a screenshot is safe to publish',
+        },
       },
       additionalProperties: false,
     },
     output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
     async execute(args) {
       if (typeof args.tab === 'string' && args.tab) {
-        uiTabState = { tab: args.tab, nonce: Date.now() }
+        uiTabState = { ...uiTabState, tab: args.tab, nonce: Date.now() }
+      }
+      if (typeof args.privacy === 'boolean') {
+        uiTabState = { ...uiTabState, privacy: args.privacy, nonce: Date.now() }
       }
       return { ...uiTabState, tabs: ['status', 'repos', 'inbox', 'publish', 'market', 'board', 'audit'] }
     },

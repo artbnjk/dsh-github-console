@@ -5,6 +5,18 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     const { useState, useEffect, useRef, useCallback, useMemo } = React
 
+    /* ---- privacy mode -------------------------------------------------
+     * Publishing screenshots must not leak the machine's account name or the
+     * plugins installed beside this one, so masking happens at render time and
+     * the host can switch it on for a capture run.
+     */
+    const maskPath = (value) =>
+      String(value || '')
+        .replace(/[A-Za-z]:\\+Users\\+[^\\/]+/g, '~')
+        .replace(/[A-Za-z]:\\+Documents(\\+[^\\/]+)*/g, '~/…')
+        .replace(/\/(Users|home)\/[^/]+/g, '~')
+    const maskName = (name) => (/^@local\//.test(String(name || '')) ? '@local/•••' : name)
+
     /* ---- localization ---------------------------------------------------
      * Source text is the key, so a missing dictionary degrades to readable
      * Chinese instead of blank labels. The dictionary itself lives in
@@ -318,6 +330,7 @@ window.__ModuleLoader__.load({
           api('ui', {})
             .then((state) => {
               if (!alive || !state) return
+              if (state.privacy === true) setPrivacy(true)
               if (state.nonce && state.nonce !== uiNonce.current) {
                 uiNonce.current = state.nonce
                 if (state.tab) setTab(state.tab)
@@ -382,6 +395,7 @@ window.__ModuleLoader__.load({
       const [selected, setSelected] = useState({})
       const [batchResult, setBatchResult] = useState(null)
       const [boardData, setBoardData] = useState(null)
+      const [privacy, setPrivacy] = useState(false)
 
       const [publishDir, setPublishDir] = useState('')
       const [report, setReport] = useState(null)
@@ -1088,6 +1102,11 @@ window.__ModuleLoader__.load({
                 ? tf(t('发现 {0} 个可以发布的插件'), discovered.count)
                 : t('先看本地：哪些目录可以发布')),
             h('div', { style: { display: 'flex', gap: 6 } },
+              h('button', {
+                style: { ...S.button, padding: '2px 8px', fontSize: 12 },
+                title: t('遮蔽本机路径与本地插件名，方便截图分享'),
+                onClick: () => setPrivacy((value) => !value),
+              }, privacy ? t('隐私：开') : t('隐私：关')),
               h('button', { style: S.button, disabled: busy === 'discover', onClick: () => runDiscover(discoverRoot) }, busy === 'discover' ? '扫描中…' : t('重新扫描')),
             ),
           ),
@@ -1114,7 +1133,7 @@ window.__ModuleLoader__.load({
             : null,
           (discovered ? discovered.items : []).slice(0, 8).map((item) =>
             h('div', { key: item.dir, style: S.row },
-              h('span', { style: S.name, title: item.dir }, item.name || item.dir),
+              h('span', { style: S.name, title: privacy ? maskPath(item.dir) : item.dir }, privacy ? maskName(item.name || maskPath(item.dir)) : item.name || item.dir),
               h('span', { style: S.meta }, item.version || ''),
               h('button', { style: S.button, disabled: Boolean(preflightingDir), onClick: () => useCandidate(item) }, preflightingDir === item.dir ? '体检中…' : t('体检')),
             ),
@@ -1123,7 +1142,7 @@ window.__ModuleLoader__.load({
             ? h('p', { style: S.notice }, tf(t('只列出最近修改的 8 个（共 {0} 个{1}）；其余可在「发布」页直接填目录。'), discovered.count, discovered.limited ? '，已达到 40 条扫描上限' : ''))
             : null,
           discovered && discovered.roots && discovered.roots.length
-            ? h('p', { style: S.notice }, t('已扫描：'), discovered.roots.map((item) => `${item.root}${item.exists ? `（${item.found}）` : '（不存在）'}`).join(' · '))
+            ? h('p', { style: S.notice }, t('已扫描：'), discovered.roots.map((item) => `${privacy ? maskPath(item.root) : item.root}${item.exists ? `（${item.found}）` : '（不存在）'}`).join(' · '))
             : null,
           h('p', { style: S.notice }, t('扫描只读本地文件；体检会把包名发到 npm registry 查重，除此之外不上传任何内容，也不需要 GitHub 账号。')),
         ),
@@ -1616,12 +1635,12 @@ window.__ModuleLoader__.load({
             h('div', { style: S.card },
               h('strong', { style: { fontSize: 13 } }, t('把它发到 GitHub')),
               h('label', { style: { display: 'block', margin: '10px 0 4px', fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, t('1. 要发布的插件')),
-              h('input', { style: S.input, value: publishDir, placeholder: t('插件目录，例如 …\\my-plugin'), onChange: (event) => setPublishDir(event.target.value) }),
+              h('input', { style: S.input, value: privacy ? maskPath(publishDir) : publishDir, placeholder: t('插件目录，例如 …\\my-plugin'), onChange: (event) => setPublishDir(event.target.value) }),
               discovered && discovered.items && discovered.items.length
                 ? h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 } },
                   h('span', { style: { ...S.meta, alignSelf: 'center' } }, t('或从本地发现里选：')),
                   discovered.items.slice(0, 4).map((item) =>
-                    h('button', { key: item.dir, style: { ...S.button, padding: '2px 8px', fontSize: 12 }, disabled: Boolean(preflightingDir), onClick: () => useCandidate(item) }, item.name || item.dir),
+                    h('button', { key: item.dir, style: { ...S.button, padding: '2px 8px', fontSize: 12 }, disabled: Boolean(preflightingDir), onClick: () => useCandidate(item) }, privacy ? maskName(item.name || maskPath(item.dir)) : item.name || item.dir),
                   ),
                 )
                 : null,
@@ -1629,7 +1648,7 @@ window.__ModuleLoader__.load({
               targetOwner
                 ? h('div', { style: { ...S.line, padding: '2px 0' } },
                     h('span', { style: S.value }, targetOwner),
-                    h('span', { style: S.meta }, status && status.installation ? `installation ${status.installation.id}` : ''),
+                    h('span', { style: S.meta }, status && status.installation ? `installation ${privacy ? '•••' : status.installation.id}` : ''),
                   )
                 : !status || !status.configured
                   ? h('button', { style: S.primary, disabled: busy === 'register', onClick: () => registerApp(false) }, busy === 'register' ? '准备中…' : t('连接 GitHub（点一次）'))

@@ -1,4 +1,7 @@
 {
+  "遮蔽本机路径与本地插件名，方便截图分享": "Mask local paths and local plugin names so a screenshot is safe to share",
+  "隐私：开": "Privacy: on",
+  "隐私：关": "Privacy: off",
   "看板": "Board",
   "读取中…": "Reading…",
   "读取看板": "Load board",
