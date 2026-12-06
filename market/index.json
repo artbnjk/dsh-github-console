@@ -7,7 +7,7 @@
     {
       "name": "dsh-github-console",
       "title": "GitHub 控制台",
-      "description": "在 DSH 侧栏里管理 GitHub：三种连接方式（App / 个人令牌 / 环境变量）、仓库读写、Issue/PR/Actions、插件发布与免 npm 分发。",
+      "description": "DSH 侧栏里的 GitHub 控制台：四种连接方式（App / App 用户授权 / 个人令牌 / 环境变量）、PR 逐行评审与行内评论、Issue 管理、Actions 日志与触发、插件发布与免 npm 分发。",
       "icon": "../icon.svg",
       "author": "artbnjk",
       "repository": {
@@ -25,12 +25,12 @@
       },
       "versions": [
         {
-          "version": "0.3.0",
-          "publishTimestamp": 1796536374,
+          "version": "0.4.0",
+          "publishTimestamp": 1796537879,
           "source": {
             "type": "git",
             "url": "https://github.com/artbnjk/dsh-github-console",
-            "commit": "398857ea77816591ec86826f72cdfd0a224169ed"
+            "commit": "755bddf4f172c52b0ba8e4ff019c8eccebf1fb22"
           },
           "engines": {
             "dsh": ">=0.2.1-rc.4"
