@@ -50,9 +50,13 @@ http://127.0.0.1:<DSH 端口>/github-console/market/index.json
 - 位图图标：`assets/icon-512.png`、`icon-180.png`、`icon-96.png`，供商店卡片类列表使用（它们只收 GitHub 托管的 PNG/JPEG/WebP，拒收 SVG 与第三方图床）。
 - 面板截图（真机截取，`screenshots.json` 指定顺序，1–8 张）：
 
-| 状态页 | 发布页 | 市场页 |
+| 状态页 | 发布页 | 市场页 | 仓库页 |
+|---|---|---|---|
+| ![状态：App、installation、令牌有效期、能力矩阵](assets/screenshots/01-status.png) | ![发布向导：三步表单与本地发现](assets/screenshots/02-publish.png) | ![市场：索引生成与一键加入市场源](assets/screenshots/03-market.png) | ![仓库：文件树、代码搜索与提交历史](assets/screenshots/04-repos.png) |
+
+| 收件箱 | 看板 | 审计 |
 |---|---|---|
-| ![状态：App、installation、令牌有效期、能力矩阵](assets/screenshots/01-status.png) | ![发布向导：三步表单与本地发现](assets/screenshots/02-publish.png) | ![市场：索引生成与一键加入市场源](assets/screenshots/03-market.png) |
+| ![收件箱：通知、Issue/PR、批量操作](assets/screenshots/05-inbox.png) | ![看板：四列状态与统计](assets/screenshots/06-board.png) | ![审计：写操作留痕，可按被拒/成功筛选](assets/screenshots/07-audit.png) |
 
 ## 上架 dshmarket（awesome-dsh-plugin 列表）
 

@@ -50,9 +50,13 @@ http://127.0.0.1:<DSH port>/github-console/market/index.json
 - Raster icons: `assets/icon-512.png`, `icon-180.png`, `icon-96.png` for catalog cards, which only accept GitHub-hosted PNG/JPEG/WebP and reject SVG or third-party image hosts.
 - Panel screenshots (captured from a real install; `screenshots.json` sets their order, 1–8 images):
 
-| Status | Publish | Market |
+| Status | Publish | Market | Repositories |
+|---|---|---|---|
+| ![Status: App, installation, token expiry and the capability matrix](assets/screenshots/01-status.png) | ![Publish wizard: three-step form plus local discovery](assets/screenshots/02-publish.png) | ![Market: index generation and one-click market source](assets/screenshots/03-market.png) | ![Repositories: file tree, code search and commit history](assets/screenshots/04-repos.png) |
+
+| Inbox | Board | Audit |
 |---|---|---|
-| ![Status: App, installation, token expiry and the capability matrix](assets/screenshots/01-status.png) | ![Publish wizard: three-step form plus local discovery](assets/screenshots/02-publish.png) | ![Market: index generation and one-click market source](assets/screenshots/03-market.png) |
+| ![Inbox: notifications, issues and PRs, batch actions](assets/screenshots/05-inbox.png) | ![Board: four state columns with counts](assets/screenshots/06-board.png) | ![Audit: every write recorded, filterable by refused or succeeded](assets/screenshots/07-audit.png) |
 
 ## Listing on dshmarket (awesome-dsh-plugin)
 

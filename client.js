@@ -332,6 +332,22 @@ window.__ModuleLoader__.load({
           clearInterval(timer)
         }
       }, [api])
+      // Opening a tab loads its own data: a tab that arrives empty looks broken,
+      // and it is what makes host-driven screenshots meaningful.
+      useEffect(() => {
+        if (!api) return
+        try {
+          if (tab === 'repos' && !reposLoaded) loadRepos()
+          else if (tab === 'inbox' && !inbox.issues) loadInbox()
+          else if (tab === 'board' && !boardData) loadBoard()
+          else if (tab === 'audit' && !audit) loadAudit('all')
+          else if (tab === 'market' && !readiness) checkReadiness()
+        } catch {
+          /* a failed auto-load must not break the panel */
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [tab, api])
+
       const revealRequested = useRef(false)
       useEffect(() => {
         if (!api || revealRequested.current) return
