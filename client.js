@@ -250,6 +250,7 @@ window.__ModuleLoader__.load({
       const [probe, setProbe] = useState(null)
       const [npmRun, setNpmRun] = useState(null)
       const [npmState, setNpmState] = useState(null)
+      const [releaseAsset, setReleaseAsset] = useState(null)
       const [marketIndex, setMarketIndex] = useState(null)
       const [marketAttach, setMarketAttach] = useState(null)
       const [reposLoaded, setReposLoaded] = useState(false)
@@ -566,6 +567,20 @@ window.__ModuleLoader__.load({
         void run('attach', async () => {
           const result = await api('market/attach', {})
           setMarketAttach(result)
+          return result
+        })
+      }
+
+      const makeReleaseAsset = () => {
+        const owner = targetOwner
+        const repo = String(repoTarget).trim()
+        if (!owner || !repo) {
+          setError('先完成第 2 步并填好仓库名')
+          return
+        }
+        void run('asset', async () => {
+          const result = await api('release/asset', { dir: publishDir, owner, repo })
+          setReleaseAsset(result)
           return result
         })
       }
@@ -977,7 +992,7 @@ window.__ModuleLoader__.load({
                   h('p', { style: S.notice }, `发布会在仓库上设置 ${status && status.publish ? status.publish.topic : 'dsh-plugin'} topic，供插件市场索引抓取。`),
                   h('div', { style: { borderTop: '1px solid var(--dsw-alias-border-l1)', marginTop: 12, paddingTop: 10 } },
                     h('div', { style: { ...S.line, justifyContent: 'space-between' } },
-                      h('strong', { style: { fontSize: 12 } }, 'npm 发布（在 GitHub Actions 里跑）'),
+                      h('strong', { style: { fontSize: 12 } }, '可选：发到 npm（需要 npm 通行密钥）'),
                       npmState ? h('span', { style: S.badge(npmState.phase === 'ready') }, NPM_PHASE[npmState.phase] || npmState.phase) : null,
                     ),
                     h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 } },
@@ -992,7 +1007,8 @@ window.__ModuleLoader__.load({
                     ),
                     npmState && npmState.phase === 'needs-first-publish'
                       ? h('div', null,
-                        h('p', { style: S.notice }, 'npm 不允许给「还不存在」的包配置免密钥发布，所以第一次要人工跨一次。按顺序做：'),
+                        h('p', { style: S.warn }, '如果 npm 要求通行密钥而你的手机/电脑连不上：跳过 npm，用上面的「分发（不需要 npm）」。npm 只是额外渠道，不是 DSH 插件的必需项。'),
+                        h('p', { style: S.notice }, '仍然想发 npm 的话，按顺序做：'),
                         h('ol', { style: { ...S.notice, paddingLeft: 20, margin: '4px 0', lineHeight: 1.8 } },
                           (npmState.steps || []).map((step, index) => h('li', { key: index }, step)),
                         ),
@@ -1044,6 +1060,22 @@ window.__ModuleLoader__.load({
             ),
             h(PreflightView, { report }),
             h(StepsView, { job }),
+            h('div', { style: S.card },
+              h('strong', { style: { fontSize: 13 } }, '分发（不需要 npm）'),
+              h('p', { style: S.notice }, '把插件打包成 .tgz 挂到这次 Release 上，并给出钉住提交的 git 地址。Market 索引用的也是同一个 git 源，所以 Discover 安装同样不需要 npm。'),
+              h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+                h('button', { style: S.primary, disabled: busy === 'asset' || !targetOwner, onClick: makeReleaseAsset }, busy === 'asset' ? '打包中…' : '打包并挂到 Release'),
+              ),
+              releaseAsset
+                ? h('div', null,
+                  releaseAsset.asset && releaseAsset.asset.uploaded
+                    ? h('p', { style: S.notice }, `已上传 ${releaseAsset.asset.name}（${Math.round(releaseAsset.asset.size / 1024)} KB）：`,
+                        h('a', { href: releaseAsset.asset.url, target: '_blank', rel: 'noreferrer', style: { marginLeft: 6, color: 'var(--dsw-alias-brand-primary)' } }, '下载'))
+                    : h('p', { style: S.warn }, `上传失败：${releaseAsset.asset ? releaseAsset.asset.reason : '未知原因'}`),
+                  releaseAsset.gitInstall ? h(CopyValue, { label: 'git 安装地址：', value: releaseAsset.gitInstall }) : null,
+                )
+                : null,
+            ),
           )
           : null,
 

@@ -18,10 +18,11 @@ import path from 'node:path'
 import net from 'node:net'
 import tls from 'node:tls'
 import https from 'node:https'
+import zlib from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import { promises as dnsPromises, Resolver } from 'node:dns'
 
-const PLUGIN_VERSION = '0.2.5'
+const PLUGIN_VERSION = '0.2.6'
 const APP_CRED = 'github-console/app'
 const INSTALL_CRED = 'github-console/install'
 const BRIDGE_CRED = 'github-console/bridge'
@@ -723,7 +724,7 @@ function createGithub(ctx, cfg, transport) {
   }
 
   async function call(pathname, options = {}) {
-    const { method = 'GET', body, auth = 'installation', headers = {} } = options
+    const { method = 'GET', body, auth = 'installation', headers = {}, rawBody = false } = options
     const init = { method, headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...headers } }
     if (auth === 'app') {
       const app = await readApp()
@@ -735,12 +736,19 @@ function createGithub(ctx, cfg, transport) {
       init.headers.Authorization = `Bearer ${auth}`
     }
     if (body !== undefined) {
-      init.headers['Content-Type'] = 'application/json'
-      init.body = JSON.stringify(body)
+      if (rawBody) {
+        // Binary uploads (release assets) pass the bytes through unchanged.
+        init.body = body
+      } else {
+        init.headers['Content-Type'] = 'application/json'
+        init.body = JSON.stringify(body)
+      }
     }
+    // Absolute URLs reach another host (uploads.github.com for release assets).
+    const target = /^https?:\/\//i.test(pathname) ? pathname : `${cfg.baseUrl}${pathname}`
     let response
     try {
-      response = await transport.request(`${cfg.baseUrl}${pathname}`, { method, headers: init.headers, body: init.body })
+      response = await transport.request(target, { method, headers: init.headers, body: init.body })
     } catch (failure) {
       if (failure instanceof GhError) throw failure
       const described = describeFetchFailure(failure)
@@ -1520,8 +1528,6 @@ async function createRelease(gh, owner, name, version, branch, notes) {
   return { skipped: false, tag, htmlUrl: release.html_url }
 }
 
-const WORKFLOW_DIR = '.github/workflows'
-
 function publishWorkflowYaml() {
   // npm cannot attach a trusted publisher to a package that does not exist yet,
   // so this workflow also accepts an optional NPM_TOKEN secret for the very
@@ -1558,6 +1564,102 @@ jobs:
         env:
           NODE_AUTH_TOKEN: \${{ secrets.NPM_TOKEN }}
 `
+}
+
+const WORKFLOW_DIR = '.github/workflows'
+
+/**
+ * Minimal ustar writer plus gzip, so a release asset can be produced without
+ * depending on a system tar or an npm install.
+ */
+function buildTarball(files, prefix = 'package') {
+  const blocks = []
+  const header = (name, size, mtime) => {
+    const buffer = Buffer.alloc(512)
+    const write = (value, offset, length) => buffer.write(value.slice(0, length), offset, length, 'utf8')
+    write(name, 0, 100)
+    write(`${(0o644).toString(8)}\0`, 100, 8)
+    write(`${(0).toString(8)}\0`, 108, 8)
+    write(`${(0).toString(8)}\0`, 116, 8)
+    write(`${size.toString(8)}\0`, 124, 12)
+    write(`${Math.floor(mtime / 1000).toString(8)}\0`, 136, 12)
+    write('        ', 148, 8)
+    write('0', 156, 1)
+    write('ustar\0', 257, 6)
+    write('00', 263, 2)
+    let sum = 0
+    for (const byte of buffer) sum += byte
+    write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8)
+    return buffer
+  }
+  const now = Date.now()
+  for (const file of files) {
+    // ustar splits long paths into prefix/name at a slash before byte 100.
+    let name = `${prefix}/${file.path}`
+    let tail = name
+    if (Buffer.byteLength(name) > 100) {
+      const slash = name.lastIndexOf('/', 155)
+      if (slash > 0 && Buffer.byteLength(name.slice(slash + 1)) <= 100) {
+        tail = name.slice(slash + 1)
+        const dir = name.slice(0, slash)
+        const buffer = Buffer.alloc(512)
+        buffer.write(tail, 0, 100, 'utf8')
+        buffer.write(`${(0o644).toString(8)}\0`, 100, 8)
+        buffer.write('0000000\0', 108, 8)
+        buffer.write('0000000\0', 116, 8)
+        buffer.write(`${file.content.length.toString(8)}\0`, 124, 12)
+        buffer.write(`${Math.floor(now / 1000).toString(8)}\0`, 136, 12)
+        buffer.write('        ', 148, 8)
+        buffer.write('0', 156, 1)
+        buffer.write('ustar\0', 257, 6)
+        buffer.write('00', 263, 2)
+        buffer.write(dir, 345, Math.min(155, Buffer.byteLength(dir)))
+        let sum = 0
+        for (const byte of buffer) sum += byte
+        buffer.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8)
+        blocks.push(buffer)
+        blocks.push(file.content)
+        const pad = (512 - (file.content.length % 512)) % 512
+        if (pad) blocks.push(Buffer.alloc(pad))
+        continue
+      }
+    }
+    blocks.push(header(name, file.content.length, now))
+    blocks.push(file.content)
+    const pad = (512 - (file.content.length % 512)) % 512
+    if (pad) blocks.push(Buffer.alloc(pad))
+  }
+  blocks.push(Buffer.alloc(1024))
+  return zlib.gzipSync(Buffer.concat(blocks), { level: 9 })
+}
+
+async function attachReleaseAsset(gh, owner, repo, version, fileName, buffer) {
+  const repoPath = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`
+  const tag = `v${version}`
+  let release = await gh.call(`${repoPath}/releases/tags/${encodeURIComponent(tag)}`).catch(() => null)
+  if (!release) return { uploaded: false, reason: `Release ${tag} 还不存在：先发布一次` }
+  const assets = Array.isArray(release.assets) ? release.assets : []
+  const existing = assets.find((asset) => asset.name === fileName)
+  if (existing) {
+    await gh.call(`${repoPath}/releases/assets/${existing.id}`, { method: 'DELETE' }).catch(() => {})
+  }
+  const uploaded = await gh.call(
+    `https://uploads.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/${release.id}/assets?name=${encodeURIComponent(fileName)}`,
+    {
+      method: 'POST',
+      rawBody: true,
+      headers: { 'Content-Type': 'application/gzip', Accept: 'application/vnd.github+json' },
+      body: buffer,
+    },
+  )
+  return {
+    uploaded: true,
+    id: uploaded.id,
+    name: uploaded.name,
+    size: uploaded.size,
+    url: uploaded.browser_download_url,
+    tag,
+  }
 }
 
 async function repoFile(gh, owner, repo, filePath, ref) {
@@ -2250,6 +2352,30 @@ export function apply(ctx, rawConfig) {
     }
     if (route === 'POST /github-console/api/actions') {
       return sendJson(response, 200, await gh.listRuns(args.owner, args.name))
+    }
+    if (route === 'POST /github-console/api/release/asset') {
+      const dir = resolveDir(args.dir)
+      const pkg = await readLocalPackage(dir)
+      const collected = await collectFiles(dir, cfg.maxPushBytes)
+      const fileName =
+        args.fileName || `${pkg.name.replace(/^@[^/]+\//, '')}-${pkg.version}.tgz`
+      const asset = await attachReleaseAsset(
+        gh,
+        args.owner,
+        args.repo,
+        args.version || pkg.version,
+        fileName,
+        buildTarball(collected.files),
+      )
+      const ref = await gh
+        .call(`/repos/${encodeURIComponent(args.owner)}/${encodeURIComponent(args.repo)}/git/ref/heads/${encodeURIComponent(cfg.publishBranch)}`)
+        .catch(() => null)
+      return sendJson(response, 200, {
+        package: `${pkg.name}@${pkg.version}`,
+        files: collected.files.length,
+        asset,
+        gitInstall: ref && ref.object ? `git+https://github.com/${args.owner}/${args.repo}.git#${ref.object.sha}` : '',
+      })
     }
     if (route === 'POST /github-console/api/npm/status') {
       return sendJson(
@@ -2967,6 +3093,53 @@ export function apply(ctx, rawConfig) {
     output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
     async execute(args) {
       return attachIndexToMarket({ url: args.url })
+    },
+  })
+
+  register({
+    name: 'plugin_release_asset',
+    description:
+      'Package the plugin directory into a .tgz and attach it to the GitHub Release for that version, so the plugin can be distributed without npm. Returns the download URL and the commit-pinned git install spec. Use this instead of npm when the user has no npm passkey or token.',
+    parameters: {
+      type: 'object',
+      properties: {
+        dir: { type: 'string', description: 'Local plugin directory' },
+        owner: { type: 'string' },
+        repo: { type: 'string' },
+        version: { type: 'string', description: 'Release version to attach to; defaults to package.json version' },
+        fileName: { type: 'string', description: 'Asset file name; defaults to <name>-<version>.tgz' },
+      },
+      required: ['dir', 'owner', 'repo'],
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
+    async execute(args, exec) {
+      const dir = resolveDir(args.dir, exec)
+      const pkg = await readLocalPackage(dir)
+      const collected = await collectFiles(dir, cfg.maxPushBytes)
+      const version = args.version || pkg.version
+      const fileName = args.fileName || `${pkg.name.replace(/^@[^/]+\//, '')}-${version}.tgz`
+      const asset = await attachReleaseAsset(gh, args.owner, args.repo, version, fileName, buildTarball(collected.files))
+      let commit = ''
+      try {
+        const ref = await gh.call(
+          `/repos/${encodeURIComponent(args.owner)}/${encodeURIComponent(args.repo)}/git/ref/heads/${encodeURIComponent(cfg.publishBranch)}`,
+        )
+        commit = ref && ref.object ? ref.object.sha : ''
+      } catch {
+        commit = ''
+      }
+      return {
+        package: `${pkg.name}@${version}`,
+        files: collected.files.length,
+        asset,
+        gitInstall: commit ? `git+https://github.com/${args.owner}/${args.repo}.git#${commit}` : '',
+        howToUse: [
+          '下载 .tgz 解压后，用 Plugins → Add plugin 指向解压出来的目录；',
+          '或直接把 gitInstall 那串交给 dsh plugin add；',
+          '市场索引里已经用同一套 git 源，Discover 安装同样不需要 npm。',
+        ],
+      }
     },
   })
 
