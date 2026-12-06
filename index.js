@@ -25,7 +25,7 @@ import { promises as dnsPromises, Resolver } from 'node:dns'
 import { capabilityFor, isDeniedFile, isProtectedRemotePath, marketIndexDocument, unzipEntries } from './lib/pure.mjs'
 import { collectFiles } from './lib/collect.mjs'
 
-const PLUGIN_VERSION = '0.7.2'
+const PLUGIN_VERSION = '0.7.3'
 const APP_CRED = 'github-console/app'
 const INSTALL_CRED = 'github-console/install'
 const BRIDGE_CRED = 'github-console/bridge'

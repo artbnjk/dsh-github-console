@@ -110,7 +110,7 @@ manifest 的三步必须在 **1 小时**内完成，`state` 一次性、5 分钟
 
 1. **体检** —— `package.json`（容忍 BOM）、`dsh.bundle.patch`、入口文件、README/LICENSE/.gitignore、疑似密钥正则、本机绝对路径、npm 同名同版本、**敏感文件名拦截**（`.env*`、`.npmrc`、`*.pem/key/p12` 等直接 block）、**分支保护探测**
 2. **仓库** —— 确认仓库可访问（不存在时给出 `github.com/new?name=…` 链接）
-3. **推送** —— 收集目录内文件（跳过 `node_modules`、`.git`），经 blobs → tree → commit → ref 提交到目标分支：
+3. **推送** —— 收集目录内文件（跳过 `node_modules`、`.git`），经 blobs → tree → commit → ref 提交到目标分支。**目标分支有保护时自动改走 PR**：把改动提交到 `dsh-publish/v<version>-<ts>` 临时分支 → 开 PR → squash 合并 → 合并成功后删除临时分支（并顺带清理历史遗留的已合并 `dsh-publish/*`）。仓库要求评审时不会假合并，而是把 PR 链接写进推送步骤、**跳过 Release**（tag 不能指向没进主干的代码）。配置项 `publishMode`：`auto`（默认，看分支保护）/ `direct`（总是直推）/ `pr`（总走 PR）。：
    - **删除同步**：远端有、本地没有的文件会被删除，但 `.github/workflows/*` 与 `.github/dependabot.yml` 属受保护路径，永不删除
    - **执行位**：本地可执行文件按 `100755` 提交，其余 `100644`；提交后回读 tree 校验，结果写进推送步骤详情
    - **文件数上限 300**：达到上限即 block（不再静默截断），超大文件会计入「跳过」并在详情里显示
@@ -129,6 +129,7 @@ npm 与市场索引的探测走的是插件自己的传输层（同一个代理 
 | `baseUrl` | `https://api.github.com` | GHES 可改这里 |
 | `appName` | 空 | App 名；留空用 `DSH GitHub Console <随机后缀>` |
 | `publishBranch` | `main` | 发布目标分支 |
+| `publishMode` | `auto` | `auto` 按分支保护决定直推还是 PR；`direct` 总是直推；`pr` 总走 PR |
 | `topic` | `dsh-plugin` | 发布时合并的 topic |
 | `marketIndexUrls` | `[]` | format-1 JSON 索引地址，逐个探测 |
 | `maxPushBytes` | 8388608 | 单次推送的文件总字节上限 |
