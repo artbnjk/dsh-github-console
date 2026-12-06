@@ -251,6 +251,7 @@ window.__ModuleLoader__.load({
       const [npmRun, setNpmRun] = useState(null)
       const [npmState, setNpmState] = useState(null)
       const [releaseAsset, setReleaseAsset] = useState(null)
+      const [readiness, setReadiness] = useState(null)
       const [marketIndex, setMarketIndex] = useState(null)
       const [marketAttach, setMarketAttach] = useState(null)
       const [reposLoaded, setReposLoaded] = useState(false)
@@ -571,8 +572,21 @@ window.__ModuleLoader__.load({
         })
       }
 
-      const makeReleaseAsset = () => {
+      const checkReadiness = () => {
         const owner = targetOwner
+        const repo = String(repoTarget).trim()
+        if (!owner || !repo) {
+          setError('先完成第 2 步并填好仓库名')
+          return
+        }
+        void run('readiness', async () => {
+          const result = await api('market/readiness', { dir: publishDir, owner, repo })
+          setReadiness(result)
+          return result
+        })
+      }
+
+      const makeReleaseAsset = () => {        const owner = targetOwner
         const repo = String(repoTarget).trim()
         if (!owner || !repo) {
           setError('先完成第 2 步并填好仓库名')
@@ -1065,7 +1079,25 @@ window.__ModuleLoader__.load({
               h('p', { style: S.notice }, '把插件打包成 .tgz 挂到这次 Release 上，并给出钉住提交的 git 地址。Market 索引用的也是同一个 git 源，所以 Discover 安装同样不需要 npm。'),
               h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
                 h('button', { style: S.primary, disabled: busy === 'asset' || !targetOwner, onClick: makeReleaseAsset }, busy === 'asset' ? '打包中…' : '打包并挂到 Release'),
+                h('button', { style: S.button, disabled: busy === 'readiness' || !targetOwner, onClick: checkReadiness }, busy === 'readiness' ? '检查中…' : '检查能否上 dshmarket'),
               ),
+              readiness
+                ? h('div', { style: { marginTop: 8 } },
+                  h('div', { style: { ...S.line, justifyContent: 'space-between' } },
+                    h('strong', { style: { fontSize: 12 } }, readiness.ready ? '可以提交到 dshmarket 了' : '还有阻断项未满足'),
+                    h('span', { style: S.badge(readiness.ready) }, readiness.ready ? 'ready' : 'blocked'),
+                  ),
+                  readiness.checks.map((item) =>
+                    h('div', { key: item.id, style: S.line },
+                      h('span', { style: { ...S.meta, width: 14, flex: '0 0 auto', color: item.level === 'block' ? 'var(--dsw-alias-state-error-primary)' : item.level === 'warn' ? 'var(--dsw-alias-state-warn-primary)' : 'var(--dsw-alias-label-secondary)' } }, item.level === 'pass' ? '✓' : item.level === 'block' ? '✕' : item.level === 'warn' ? '!' : '·'),
+                      h('span', { style: S.value }, item.title, item.detail ? h('span', { style: S.meta }, ` — ${item.detail}`) : null),
+                    ),
+                  ),
+                  readiness.entry && readiness.entry.tarball
+                    ? h(CopyValue, { label: '条目字段 tarball：', value: readiness.entry.tarball })
+                    : null,
+                )
+                : null,
               releaseAsset
                 ? h('div', null,
                   releaseAsset.asset && releaseAsset.asset.uploaded
@@ -1148,12 +1180,10 @@ window.__ModuleLoader__.load({
       return h(
         'svg',
         { width: 16, height: 16, viewBox: '0 0 36 36', 'aria-hidden': true, style: { display: 'block', color: 'currentColor' } },
-        h('g', { fill: 'none', stroke: 'currentColor', strokeWidth: 2.6, strokeLinecap: 'round', strokeLinejoin: 'round' },
-          h('circle', { cx: 10, cy: 8.5, r: 3.4 }),
-          h('circle', { cx: 10, cy: 27.5, r: 3.4 }),
-          h('circle', { cx: 26, cy: 18, r: 3.4 }),
-          h('path', { d: 'M10 11.9v12.2' }),
-          h('path', { d: 'M13.2 10.6c6 1.4 9.4 3.8 9.4 7.4' }),
+        h('g', { fill: 'currentColor' },
+          h('path', { d: 'M18 17.2 22.9 22.1 18 27 13.1 22.1Z' }),
+          h('rect', { x: 16.6, y: 11.8, width: 2.8, height: 6.6, rx: 1 }),
+          h('path', { d: 'M18 9.4 21.9 13.5 14.1 13.5Z' }),
         ),
       )
     }
@@ -1162,9 +1192,10 @@ window.__ModuleLoader__.load({
       return h(
         'svg',
         { width: 16, height: 16, viewBox: '0 0 36 36', 'aria-hidden': true, style: { display: 'block', color: 'currentColor' } },
-        h('g', { fill: 'none', stroke: 'currentColor', strokeWidth: 2.6, strokeLinecap: 'round', strokeLinejoin: 'round' },
-          h('circle', { cx: 18, cy: 18, r: 8.5 }),
-          h('path', { d: 'M18 6.5v3.2M18 26.3v3.2M6.5 18h3.2M26.3 18h3.2M9.9 9.9l2.3 2.3M23.8 23.8l2.3 2.3M26.1 9.9l-2.3 2.3M12.2 23.8l-2.3 2.3' }),
+        h('g', { fill: 'currentColor' },
+          h('path', { d: 'M18 17.2 22.9 22.1 18 27 13.1 22.1Z' }),
+          h('rect', { x: 16.6, y: 11.8, width: 2.8, height: 6.6, rx: 1 }),
+          h('path', { d: 'M18 9.4 21.9 13.5 14.1 13.5Z' }),
         ),
       )
     }

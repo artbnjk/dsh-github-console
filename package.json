@@ -1,6 +1,6 @@
 {
   "name": "dsh-github-console",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "type": "module",
   "license": "MIT",
   "description": "GitHub console for DeepSeek Harness: GitHub App sign-in, repository browsing, issues/pulls/CI, plugin publishing with market checks, npm release via GitHub Actions, and a self-hosted market index",
@@ -30,6 +30,7 @@
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
+    "assets",
     "README.md",
     "LICENSE"
   ],

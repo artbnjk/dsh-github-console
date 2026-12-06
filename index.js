@@ -22,7 +22,7 @@ import zlib from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import { promises as dnsPromises, Resolver } from 'node:dns'
 
-const PLUGIN_VERSION = '0.2.6'
+const PLUGIN_VERSION = '0.2.7'
 const APP_CRED = 'github-console/app'
 const INSTALL_CRED = 'github-console/install'
 const BRIDGE_CRED = 'github-console/bridge'
@@ -1638,20 +1638,30 @@ async function attachReleaseAsset(gh, owner, repo, version, fileName, buffer) {
   const tag = `v${version}`
   let release = await gh.call(`${repoPath}/releases/tags/${encodeURIComponent(tag)}`).catch(() => null)
   if (!release) return { uploaded: false, reason: `Release ${tag} 还不存在：先发布一次` }
-  const assets = Array.isArray(release.assets) ? release.assets : []
-  const existing = assets.find((asset) => asset.name === fileName)
-  if (existing) {
-    await gh.call(`${repoPath}/releases/assets/${existing.id}`, { method: 'DELETE' }).catch(() => {})
+  const upload = async (name) => {
+    const assets = Array.isArray(release.assets) ? release.assets : []
+    const existing = assets.find((asset) => asset.name === name)
+    if (existing) {
+      await gh.call(`${repoPath}/releases/assets/${existing.id}`, { method: 'DELETE' }).catch(() => {})
+    }
+    return gh.call(
+      `https://uploads.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/${release.id}/assets?name=${encodeURIComponent(name)}`,
+      {
+        method: 'POST',
+        rawBody: true,
+        headers: { 'Content-Type': 'application/gzip', Accept: 'application/vnd.github+json' },
+        body: buffer,
+      },
+    )
   }
-  const uploaded = await gh.call(
-    `https://uploads.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/${release.id}/assets?name=${encodeURIComponent(fileName)}`,
-    {
-      method: 'POST',
-      rawBody: true,
-      headers: { 'Content-Type': 'application/gzip', Accept: 'application/vnd.github+json' },
-      body: buffer,
-    },
-  )
+  const uploaded = await upload(fileName)
+  // A version-free duplicate keeps releases/latest/download/<name> alive: the
+  // storefront list warns that a versioned name rots on the next release.
+  let versionFree = null
+  const versionFreeName = fileName.replace(new RegExp(`-${version.replace(/\./g, '\\.')}(?=\\.tgz$)`), '')
+  if (versionFreeName !== fileName) {
+    versionFree = await upload(versionFreeName).catch(() => null)
+  }
   return {
     uploaded: true,
     id: uploaded.id,
@@ -1659,6 +1669,88 @@ async function attachReleaseAsset(gh, owner, repo, version, fileName, buffer) {
     size: uploaded.size,
     url: uploaded.browser_download_url,
     tag,
+    versionFreeName: versionFree ? versionFree.name : '',
+    versionFreeUrl: versionFree ? versionFree.browser_download_url : '',
+  }
+}
+
+/** Preconditions the awesome-dsh-plugin list checks before a PR can merge. */
+async function marketReadiness(gh, cfg, { owner, repo, dir }) {
+  const checks = []
+  const add = (id, level, title, detail) => checks.push({ id, level, title, detail: detail || '' })
+  const repoPath = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`
+  const meta = await gh.call(repoPath).catch(() => null)
+
+  if (!meta) {
+    add('repo', 'block', '读不到仓库信息', `${owner}/${repo}`)
+    return { ready: false, checks }
+  }
+  const created = meta.created_at ? Date.parse(meta.created_at) : 0
+  const ageHours = created ? (Date.now() - created) / 3600000 : 0
+  add('repo-age', ageHours >= 24 ? 'pass' : 'block', '仓库年龄 ≥ 1 天', `${ageHours.toFixed(1)} 小时`)
+
+  let pkg = null
+  try {
+    pkg = await readLocalPackage(dir)
+  } catch (error) {
+    add('package', 'block', '本地 package.json 读不到', errorMessage(error))
+  }
+  if (pkg) {
+    const hasBundle = Boolean(pkg.dsh && pkg.dsh.bundle && pkg.dsh.bundle.patch)
+    add('dsh.bundle', hasBundle ? 'pass' : 'block', 'package.json 声明 dsh.bundle', hasBundle ? pkg.dsh.bundle.patch : '只声明 dsh.client 会在这条失败')
+    const officialDeps = Object.keys(pkg.dependencies || {}).filter((name) => name.startsWith('@deepseek-ai/'))
+    add(
+      'peer-deps',
+      officialDeps.length === 0 ? 'pass' : 'block',
+      '@deepseek-ai/* 用 peerDependencies 而不是 dependencies',
+      officialDeps.join(', '),
+    )
+  }
+
+  const iconCandidates = ['assets/icon-512.png', 'assets/icon-180.png', 'icon.png', 'assets/icon.png']
+  let iconPath = ''
+  for (const candidate of iconCandidates) {
+    const file = await repoFile(gh, owner, repo, candidate, cfg.publishBranch).catch(() => null)
+    if (file) {
+      iconPath = candidate
+      break
+    }
+  }
+  add('icon', iconPath ? 'pass' : 'block', '仓库里有 GitHub 托管的 PNG 图标', iconPath || '列表拒收 SVG 与第三方图床')
+
+  const latest = await gh.call(`${repoPath}/releases/latest`).catch(() => null)
+  const assets = latest && Array.isArray(latest.assets) ? latest.assets : []
+  const versionFree = assets.find((asset) => /\.tgz$/i.test(asset.name) && !/\d+\.\d+\.\d+/.test(asset.name))
+  add(
+    'tarball',
+    versionFree ? 'pass' : 'block',
+    '最新 Release 有不带版本号的 .tgz',
+    versionFree ? versionFree.name : 'releases/latest/download/<固定名>.tgz 才能在每次发版后继续可用',
+  )
+
+  let readme = ''
+  try {
+    readme = await fs.readFile(path.join(dir, 'README.md'), 'utf8')
+  } catch {
+    readme = ''
+  }
+  const bilingual = /[\u4e00-\u9fff]/.test(readme) && /[A-Za-z]{4,}/.test(readme)
+  add('readme', bilingual ? 'pass' : 'warn', 'README 中英双语（列表条目也是双语）', bilingual ? '' : 'README 里至少要有中英两种文字')
+
+  add('screenshots', 'info', '截图可选', '想控制展示顺序就在仓库放 screenshots.json（1-8 张，路径不能跳出插件目录）')
+  add('category', 'info', '分类建议', 'Git & Code Review（条目里写 category: git）')
+
+  const ready = !checks.some((check) => check.level === 'block')
+  return {
+    ready,
+    checks,
+    entry: {
+      url: `https://github.com/${owner}/${repo}`,
+      name: `${owner}/${repo}`,
+      category: 'git',
+      icon: iconPath ? `https://raw.githubusercontent.com/${owner}/${repo}/${cfg.publishBranch}/${iconPath}` : '',
+      tarball: versionFree ? `https://github.com/${owner}/${repo}/releases/latest/download/${versionFree.name}` : '',
+    },
   }
 }
 
@@ -2387,6 +2479,9 @@ export function apply(ctx, rawConfig) {
           dir: resolveDir(args.dir),
         }),
       )
+    }
+    if (route === 'POST /github-console/api/market/readiness') {
+      return sendJson(response, 200, await marketReadiness(gh, cfg, { owner: args.owner, repo: args.repo, dir: resolveDir(args.dir) }))
     }
     if (route === 'POST /github-console/api/market/attach') {
       return sendJson(
@@ -3140,6 +3235,26 @@ export function apply(ctx, rawConfig) {
           '市场索引里已经用同一套 git 源，Discover 安装同样不需要 npm。',
         ],
       }
+    },
+  })
+
+  register({
+    name: 'plugin_market_readiness',
+    description:
+      'Check whether this plugin meets the awesome-dsh-plugin (dshmarket catalog) listing rules: repository older than one day, dsh.bundle declared, @deepseek-ai packages only in peerDependencies, a GitHub-hosted PNG icon, and a version-free .tgz on the latest release. Also returns a ready-to-paste entry (url/name/category/icon/tarball).',
+    parameters: {
+      type: 'object',
+      properties: {
+        dir: { type: 'string', description: 'Local plugin directory' },
+        owner: { type: 'string' },
+        repo: { type: 'string' },
+      },
+      required: ['dir', 'owner', 'repo'],
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
+    async execute(args, exec) {
+      return marketReadiness(gh, cfg, { owner: args.owner, repo: args.repo, dir: resolveDir(args.dir, exec) })
     },
   })
 

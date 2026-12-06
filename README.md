@@ -27,6 +27,32 @@ DSH 的 GitHub 插件：在你自己的账号下注册一个私有 GitHub App，
 
 为什么还要人工：npm 只允许给**已存在**的包配置 Trusted Publisher（[npm docs](https://docs.npmjs.com/trusted-publishers/)），而且这台机器没有 npm，所以首次发布走「GitHub Actions + NPM_TOKEN」这条路；之后一律 OIDC，不再需要任何密钥。
 
+## 安装方式（三选一，都不需要 npm）
+
+```
+# 1. git 方式（钉住提交，最稳）
+dsh plugin add git+https://github.com/artbnjk/dsh-github-console.git#<commit>
+
+# 2. Release 附件（下载 .tgz，解压后用 Plugins → Add plugin 指向目录）
+#    固定名的资产：releases/latest/download/dsh-github-console.tgz
+#    带版本号的资产：releases/download/v<版本>/dsh-github-console-<版本>.tgz
+
+# 3. 自建市场索引：把索引地址加进 设置 → 插件 → 发现 / 市场源，然后一键安装
+http://127.0.0.1:<DSH 端口>/github-console/market/index.json
+```
+
+## 图标与截图
+
+- 插件图标：`icon.svg`（本插件的 Manifest 用 SVG，DSH 接受）。
+- 位图图标：`assets/icon-512.png`、`icon-180.png`、`icon-96.png`，供商店卡片类列表使用（它们只收 GitHub 托管的 PNG/JPEG/WebP，拒收 SVG 与第三方图床）。
+- 截图（可选）：想控制商店里展示的顺序与内容，就在仓库里放 `screenshots.json`，列 1–8 张仓库内图片的相对路径；不放则回退到 README 里抽取的图片。
+
+## 上架 dshmarket（awesome-dsh-plugin 列表）
+
+那是**中央目录**：提 PR 到 `awesome-dsh-plugin/awesome-dsh-plugin`，一个 PR 最多 3 条，CI 会检查条目数、`dsh.bundle`、仓库年龄 ≥1 天、awesome-lint 与双语。面板里点「检查能否上 dshmarket」会把这几条逐项跑一遍，并给出可直接粘贴的条目字段（`url / name / category / icon / tarball`）。
+
+与自建索引的区别：自建索引是**你自己的 JSON + git 源**，加进市场源立刻可见、无需审核；dshmarket 列表是**集中收录**，需要 PR 合并后才进目录（两种可以并存）。
+
 ## 自建市场索引（一键接入）
 
 「市场」页两步：
