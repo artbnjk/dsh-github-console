@@ -324,6 +324,8 @@ window.__ModuleLoader__.load({
       const [searchResults, setSearchResults] = useState(null)
       const [commits, setCommits] = useState(null)
       const [notifications, setNotifications] = useState(null)
+      const [audit, setAudit] = useState(null)
+      const [auditFilter, setAuditFilter] = useState('all')
 
       const [publishDir, setPublishDir] = useState('')
       const [report, setReport] = useState(null)
@@ -623,6 +625,17 @@ window.__ModuleLoader__.load({
       const loadNotifications = () => {
         void run('notice', async () => {
           setNotifications(await api('notifications', { limit: 30 }))
+        })
+      }
+
+      const loadAudit = (filter) => {
+        const mode = filter || auditFilter
+        setAuditFilter(mode)
+        void run('audit', async () => {
+          const args = { limit: 200 }
+          if (mode === 'failed') args.ok = false
+          if (mode === 'ok') args.ok = true
+          setAudit(await api('audit', args))
         })
       }
 
@@ -1008,9 +1021,9 @@ window.__ModuleLoader__.load({
           h('p', { style: S.notice }, t('扫描只读本地文件；体检会把包名发到 npm registry 查重，除此之外不上传任何内容，也不需要 GitHub 账号。')),
         ),
         h('div', { style: S.tabs, role: 'tablist' },
-          ['status', 'repos', 'inbox', 'publish', 'market'].map((key) =>
+          ['status', 'repos', 'inbox', 'publish', 'market', 'audit'].map((key) =>
             h(Tab, { key, active: tab === key, onClick: () => { setTab(key); if (key === 'repos' && !reposLoaded) loadRepos() } },
-              { status: t('状态'), repos: t('仓库'), inbox: t('收件箱'), publish: t('发布'), market: t('市场') }[key]),
+              { status: t('状态'), repos: t('仓库'), inbox: t('收件箱'), publish: t('发布'), market: t('市场'), audit: t('审计') }[key]),
           ),
         ),
 
@@ -1673,6 +1686,43 @@ window.__ModuleLoader__.load({
                   h('p', { style: S.notice }, tf(t('安装标识：{0}'), marketIndex.installSpec)),
                 )
                 : null,
+            ),
+          )
+          : null,
+        tab === 'audit'
+          ? h('div', null,
+            h('div', { style: S.card },
+              h('div', { style: { ...S.line, justifyContent: 'space-between' } },
+                h('strong', { style: { fontSize: 13 } }, t('审计')),
+                h('div', { style: { display: 'flex', gap: 6 } },
+                  h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, disabled: busy === 'audit', onClick: () => loadAudit('all') }, t('全部')),
+                  h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, disabled: busy === 'audit', onClick: () => loadAudit('failed') }, t('仅被拒绝')),
+                  h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, disabled: busy === 'audit', onClick: () => loadAudit('ok') }, t('仅成功')),
+                ),
+              ),
+              h('p', { style: S.notice }, t('每个写请求（成功或被拒）都在这里留痕；文件在本地，不会上传。')),
+              audit
+                ? h('div', null,
+                  h('p', { style: S.notice },
+                    tf(t('共 {0} 条，其中被拒绝 {1} 条。文件：{2}'),
+                      String(audit.summary ? audit.summary.returned : 0),
+                      String(audit.summary ? audit.summary.refused : 0),
+                      audit.path || ''),
+                  ),
+                  audit.items.length
+                    ? audit.items
+                        .slice()
+                        .reverse()
+                        .map((entry, index) =>
+                          h('div', { key: `${entry.at || ''}-${index}`, style: S.row },
+                            h('span', { style: { ...S.meta, width: 150 } }, String(entry.at || '').replace('T', ' ').slice(0, 19)),
+                            h('span', { style: S.name }, String(entry.action || '')),
+                            h('span', { style: S.meta }, entry.ok === false ? `${t('被拒绝')}${entry.detail ? ` · ${entry.detail}` : ''}` : entry.account || ''),
+                          ),
+                        )
+                    : h('p', { style: S.notice }, t('没有匹配的审计记录')),
+                )
+                : h('p', { style: S.notice }, t('点一个筛选按钮读取本机的审计记录')),
             ),
           )
           : null,

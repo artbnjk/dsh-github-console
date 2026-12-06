@@ -1,4 +1,13 @@
 {
+  "审计": "Audit",
+  "全部": "All",
+  "仅被拒绝": "Refused only",
+  "仅成功": "Succeeded only",
+  "每个写请求（成功或被拒）都在这里留痕；文件在本地，不会上传。": "Every write request, successful or refused, leaves a record here. The file stays on this machine.",
+  "共 {0} 条，其中被拒绝 {1} 条。文件：{2}": "{0} records, {1} refused. File: {2}",
+  "被拒绝": "Refused",
+  "没有匹配的审计记录": "No audit records match",
+  "点一个筛选按钮读取本机的审计记录": "Click a filter to read the local audit trail",
   " 并确认。插件会自动轮询结果。": " and confirm; the console polls GitHub for you.",
   "+{0} / -{1} · {2} 个文件": "+{0} / -{1} · {2} files",
   "1. 要发布的插件": "1. The plugin to publish",

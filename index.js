@@ -25,7 +25,7 @@ import { promises as dnsPromises, Resolver } from 'node:dns'
 import { capabilityFor, isDeniedFile, isProtectedRemotePath, marketIndexDocument, unzipEntries } from './lib/pure.mjs'
 import { collectFiles } from './lib/collect.mjs'
 
-const PLUGIN_VERSION = '0.8.0'
+const PLUGIN_VERSION = '0.8.1'
 const APP_CRED = 'github-console/app'
 const INSTALL_CRED = 'github-console/install'
 const BRIDGE_CRED = 'github-console/bridge'
@@ -243,20 +243,42 @@ async function appendAudit(entry) {
   }
 }
 
-async function readAudit(limit = 50) {
+async function readAudit(options = {}) {
+  const limit = typeof options === 'number' ? options : options.limit || 50
+  const { ok, action, since } = typeof options === 'object' && options ? options : {}
   try {
     const text = await fs.readFile(auditPath(), 'utf8')
     const lines = text.trim().split('\n').filter(Boolean)
-    return lines.slice(-Math.max(1, Math.min(500, limit))).map((line) => {
+    const entries = []
+    for (const line of lines) {
+      let entry = null
       try {
-        return JSON.parse(line)
+        entry = JSON.parse(line)
       } catch {
-        return { raw: line }
+        entry = { raw: line }
       }
-    })
+      if (typeof ok === 'boolean' && entry.ok !== ok) continue
+      if (action && !String(entry.action || '').toLowerCase().includes(String(action).toLowerCase())) continue
+      if (since && String(entry.at || '') < String(since)) continue
+      entries.push(entry)
+    }
+    return entries.slice(-Math.max(1, Math.min(500, limit)))
   } catch {
     return []
   }
+}
+
+/** Summary counts for the audit page: total, refused writes, and by method. */
+async function auditSummary() {
+  const entries = await readAudit({ limit: 500 })
+  const byMethod = {}
+  let refused = 0
+  for (const entry of entries) {
+    const method = String(entry.action || '').split(' ')[0] || 'other'
+    byMethod[method] = (byMethod[method] || 0) + 1
+    if (entry.ok === false) refused += 1
+  }
+  return { path: auditPath(), returned: entries.length, refused, byMethod }
 }
 
 /* ------------------------------------------------------------------ */
@@ -3625,6 +3647,15 @@ export function apply(ctx, rawConfig) {
         ),
       )
     }
+    if (route === 'POST /github-console/api/audit') {
+      const items = await readAudit(args)
+      return sendJson(response, 200, {
+        path: auditPath(),
+        summary: await auditSummary(),
+        returned: items.length,
+        items,
+      })
+    }
     if (route === 'POST /github-console/api/notifications') {
       return sendJson(response, 200, await gh.listNotifications(args))
     }
@@ -4156,12 +4187,18 @@ export function apply(ctx, rawConfig) {
       'Read the local audit trail of write actions this plugin performed: time, action, account, target and result. Newest last. Files stay on this machine.',
     parameters: {
       type: 'object',
-      properties: { limit: { type: 'integer', minimum: 1, maximum: 500, description: 'How many recent entries, default 50' } },
+      properties: {
+        limit: { type: 'integer', minimum: 1, maximum: 500, description: 'How many recent entries, default 50' },
+        ok: { type: 'boolean', description: 'true for successful writes, false for refused or failed ones' },
+        action: { type: 'string', description: 'Filter by action text, for example POST or a repository path' },
+        since: { type: 'string', description: 'Only entries at or after this ISO timestamp' },
+      },
       additionalProperties: false,
     },
     output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
     async execute(args) {
-      return { path: auditPath(), items: await readAudit(args.limit || 50) }
+      const items = await readAudit(args)
+      return { path: auditPath(), summary: await auditSummary(), returned: items.length, items }
     },
   })
 
