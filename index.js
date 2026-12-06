@@ -25,7 +25,7 @@ import { promises as dnsPromises, Resolver } from 'node:dns'
 import { capabilityFor, isDeniedFile, isProtectedRemotePath, marketIndexDocument, unzipEntries } from './lib/pure.mjs'
 import { collectFiles } from './lib/collect.mjs'
 
-const PLUGIN_VERSION = '0.7.1'
+const PLUGIN_VERSION = '0.7.2'
 const APP_CRED = 'github-console/app'
 const INSTALL_CRED = 'github-console/install'
 const BRIDGE_CRED = 'github-console/bridge'
@@ -2486,15 +2486,18 @@ async function pushViaPullRequest(gh, owner, repo, branch, files, message, optio
   if (merged) {
     // The topic branch served its purpose; leaving one per release clutters it.
     await gh.call(`${base}/git/refs/heads/${encodeURIComponent(head)}`, { method: 'DELETE' }).catch(() => {})
-    // Also drop topic branches from earlier runs that are fully in the base.
+    // Also drop topic branches from earlier runs whose pull request is merged.
+    // A squash merge makes the branch's commit a non-ancestor of the base, so
+    // `compare` reports "diverged"; the pull request is the reliable signal.
     const stale = await gh.call(`${base}/git/matching-refs/heads/dsh-publish/`).catch(() => [])
     for (const item of Array.isArray(stale) ? stale : []) {
       const name = String(item.ref || '').replace('refs/heads/', '')
       if (!name) continue
-      const diff = await gh
-        .call(`${base}/compare/${encodeURIComponent(branch)}...${encodeURIComponent(name)}`)
-        .catch(() => null)
-      if (diff && (diff.status === 'identical' || diff.status === 'behind')) {
+      const pulls = await gh
+        .call(`${base}/pulls?state=all&per_page=1&head=${encodeURIComponent(`${owner}:${name}`)}`)
+        .catch(() => [])
+      const pull = Array.isArray(pulls) && pulls.length ? pulls[0] : null
+      if (pull && pull.merged_at) {
         await gh.call(`${base}/git/refs/heads/${encodeURIComponent(name)}`, { method: 'DELETE' }).catch(() => {})
       }
     }
