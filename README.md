@@ -85,6 +85,19 @@ manifest 的三步必须在 **1 小时**内完成，`state` 一次性、5 分钟
 - 仓库/包里没有任何硬编码密钥；每个用户注册的是自己的 App。
 - 撤销：面板「清除本地 App 凭据」删本机记录；App 本身到 GitHub → Settings → Applications 删除。
 
+## 连接方式（三选一，面板里切换）
+
+| 方式 | 怎么连 | 能做什么 | 代价 |
+|---|---|---|---|
+| **GitHub App**（默认） | 注册 → 安装 → 选 installation | 仓库读写、PR、Issue、Actions、Workflows、管理；**拿不到通知与代码搜索** | 1 小时安装令牌，最安全 |
+| **个人访问令牌（PAT）** | 面板粘贴，存进凭据服务，只显示末四位 | 用户级能力全开（含通知、代码搜索、个人仓建仓） | 长期令牌，建议 fine-grained + 有效期 |
+| **环境变量** | 配置 `patEnvName`（默认 `GITHUB_TOKEN`），值不落盘 | 同 PAT | 你自己管理变量 |
+
+- 选择存进 `github-console/active`，切换不会丢另一种连接的凭据；`authMode` 可固定成 `app|pat|env`。
+- 面板「状态 → 连接方式」显示**能力矩阵**（代码读写 / PR / Issue / Actions / Workflow / 管理 / 通知 / 代码搜索），灰度即代表当前连接做不到。
+- **只读降级**：`readOnly: true`，或当前连接没有写权限时，所有写操作被拒绝并说明原因。
+- **审计留痕**：写操作追加到 `$DSH_HOME/storages/dsh-github-console/audit.ndjson`（时间、动作、账号、目标、结果），可用 `gh_audit` 或面板查看。
+
 ## 发布一个插件
 
 面板「发布」页填两样：本地插件目录（绝对路径或相对工作区）、目标 `owner/repo`（**仓库必须已存在**并授权给 App）。

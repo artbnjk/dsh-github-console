@@ -256,6 +256,9 @@ window.__ModuleLoader__.load({
       const [marketAttach, setMarketAttach] = useState(null)
       const [reposLoaded, setReposLoaded] = useState(false)
       const [reposTotal, setReposTotal] = useState(0)
+      const [patInput, setPatInput] = useState('')
+      const [authBusy, setAuthBusy] = useState('')
+      const [authMessage, setAuthMessage] = useState('')
       const [setupUrl, setSetupUrl] = useState('')
       const [discovered, setDiscovered] = useState(null)
       const [discoverError, setDiscoverError] = useState('')
@@ -645,8 +648,54 @@ window.__ModuleLoader__.load({
         return data
       })
 
-      const installUrl = status && status.app && status.app.slug
-        ? `https://github.com/apps/${status.app.slug}/installations/new`
+      const useConnection = async (kind) => {
+        setAuthBusy(kind)
+        setAuthMessage('')
+        try {
+          await api('auth/use', { kind })
+          await refreshStatus()
+          setAuthMessage(`已切换到 ${kind}`)
+        } catch (failure) {
+          setAuthMessage(failure instanceof Error ? failure.message : String(failure))
+        } finally {
+          setAuthBusy('')
+        }
+      }
+
+      const savePat = async () => {
+        if (!patInput.trim()) {
+          setAuthMessage('先粘贴一个令牌')
+          return
+        }
+        setAuthBusy('pat')
+        setAuthMessage('')
+        try {
+          const result = await api('auth/pat', { token: patInput.trim() })
+          setPatInput('')
+          setAuthMessage(`已保存令牌（${result.login || '未知账号'} · ${result.fingerprint}），并设为当前连接`)
+          await refreshStatus()
+        } catch (failure) {
+          setAuthMessage(failure instanceof Error ? failure.message : String(failure))
+        } finally {
+          setAuthBusy('')
+        }
+      }
+
+      const clearPat = async () => {
+        setAuthBusy('pat-clear')
+        setAuthMessage('')
+        try {
+          await api('auth/pat/clear', {})
+          setAuthMessage('已删除本机保存的令牌')
+          await refreshStatus()
+        } catch (failure) {
+          setAuthMessage(failure instanceof Error ? failure.message : String(failure))
+        } finally {
+          setAuthBusy('')
+        }
+      }
+
+      const installUrl = status && status.app && status.app.slug        ? `https://github.com/apps/${status.app.slug}/installations/new`
         : 'https://github.com/settings/installations'
 
       // The saved installation may be gone (uninstalled on GitHub): compare it
@@ -657,6 +706,9 @@ window.__ModuleLoader__.load({
       const installationStale = Boolean(
         status && status.installation && liveIds.length > 0 && !liveIds.includes(String(status.installation.id)),
       )
+
+      const authKind = status && status.auth ? status.auth.kind : 'none'
+      const authAccount = status && status.auth ? status.auth.account : ''
 
       const badge = status && status.configured
         ? status.installation ? `已连接 ${status.installation.account}` : 'App 已注册，尚未安装'
@@ -755,6 +807,63 @@ window.__ModuleLoader__.load({
                 : null,
               status && status.network && status.network.hint
                 ? h('div', { style: S.warn }, status.network.hint)
+                : null,
+            ),
+            h('div', { style: S.card },
+              h('div', { style: { ...S.line, justifyContent: 'space-between' } },
+                h('strong', { style: { fontSize: 13 } }, '连接方式'),
+                h('span', { style: S.badge(authKind === 'app' || authKind === 'pat' || authKind === 'env') },
+                  { app: 'GitHub App', pat: '个人访问令牌', env: '环境变量', none: '未连接' }[authKind] || authKind),
+              ),
+              h('p', { style: S.notice }, `当前账号：${authAccount || '—'}${status && status.auth && status.auth.readOnly ? ' · 只读模式' : ''}`),
+              h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', margin: '6px 0' } },
+                [['app', 'GitHub App'], ['pat', '个人访问令牌'], ['env', `环境变量（${status && status.connections ? status.connections.env.name : 'GITHUB_TOKEN'}）`]].map(([kind, label]) =>
+                  h('button', {
+                    key: kind,
+                    style: authKind === kind ? { ...S.primary, padding: '4px 12px', fontSize: 12 } : { ...S.button, padding: '4px 12px', fontSize: 12 },
+                    disabled: authBusy === kind,
+                    onClick: () => useConnection(kind),
+                  }, label),
+                ),
+              ),
+              h('div', { style: { display: 'flex', gap: 6, marginTop: 4, flexWrap: 'wrap' } },
+                h('input', {
+                  style: { ...S.input, flex: 1, minWidth: 200 },
+                  type: 'password',
+                  value: patInput,
+                  placeholder: status && status.connections && status.connections.pat.configured ? `已保存 ${status.connections.pat.fingerprint}（粘贴新值可替换）` : '粘贴个人访问令牌（ghp_… / github_pat_…）',
+                  onChange: (event) => setPatInput(event.target.value),
+                }),
+                h('button', { style: S.button, disabled: authBusy === 'pat', onClick: savePat }, authBusy === 'pat' ? '验证中…' : '保存令牌'),
+                status && status.connections && status.connections.pat.configured
+                  ? h('button', { style: S.danger, disabled: authBusy === 'pat-clear', onClick: clearPat }, '删除令牌')
+                  : null,
+              ),
+              h('p', { style: S.notice }, '令牌只写入 DSH 凭据服务，面板只显示末四位；环境变量方式不落盘。通知中心与代码搜索只有用户令牌能做，App 安装令牌做不到。'),
+              authMessage ? h('p', { style: S.notice }, authMessage) : null,
+              status && status.auth && status.auth.capabilities
+                ? h('div', { style: { marginTop: 6 } },
+                  h('div', { style: S.meta }, '当前连接的能力'),
+                  h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 4, fontSize: 12 } },
+                    [
+                      ['repoRead', '代码读'],
+                      ['repoWrite', '代码写'],
+                      ['pullWrite', 'PR 写'],
+                      ['issueWrite', 'Issue 写'],
+                      ['actionsWrite', 'Actions'],
+                      ['workflowsWrite', 'Workflow'],
+                      ['adminWrite', '管理'],
+                      ['notifications', '通知'],
+                      ['codeSearch', '代码搜索'],
+                    ].map(([key, label]) =>
+                      h('span', { key, style: { color: status.auth.capabilities[key] ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-label-secondary)' } },
+                        `${status.auth.capabilities[key] ? '✓' : '✕'} ${label}`),
+                    ),
+                  ),
+                )
+                : null,
+              status && status.auth && status.auth.readOnly
+                ? h('p', { style: S.warn }, `只读：${status.auth.readOnlyReason || '当前连接没有写权限'}`)
                 : null,
             ),
             // Next-step card: exactly one primary action per state, so a user who

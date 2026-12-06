@@ -15,6 +15,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import os from 'node:os'
 import net from 'node:net'
 import tls from 'node:tls'
 import https from 'node:https'
@@ -22,11 +23,16 @@ import zlib from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import { promises as dnsPromises, Resolver } from 'node:dns'
 
-const PLUGIN_VERSION = '0.2.7'
+const PLUGIN_VERSION = '0.3.0'
 const APP_CRED = 'github-console/app'
 const INSTALL_CRED = 'github-console/install'
 const BRIDGE_CRED = 'github-console/bridge'
 const INDEX_CRED = 'github-console/index'
+// Connection choices: GitHub App installation (default), a user PAT, or a token
+// taken from an environment variable. The active one is remembered separately so
+// switching does not throw away another connection's credentials.
+const PAT_CRED = 'github-console/pat'
+const AUTH_CRED = 'github-console/active'
 const DEFAULT_API = 'https://api.github.com'
 const PREFIX = '/github-console'
 const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url))
@@ -35,7 +41,7 @@ const INSTALL_TOKEN_MARGIN_MS = 5 * 60 * 1000
 
 // A credential key outside "<scope>/<id>" poisons the whole credentials document
 // and aborts the next startup, so refuse to run with a malformed key.
-for (const key of [APP_CRED, INSTALL_CRED, BRIDGE_CRED, INDEX_CRED]) {
+for (const key of [APP_CRED, INSTALL_CRED, BRIDGE_CRED, INDEX_CRED, PAT_CRED, AUTH_CRED]) {
   if (!/^[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*$/.test(key)) {
     throw new Error(`Invalid credential key "${key}": expected "<scope>/<id>"`)
   }
@@ -195,6 +201,42 @@ function normalizeConfig(raw) {
         ? config.marketIndexPath
         : 'market/index.json',
     npmUser: typeof config.npmUser === 'string' ? config.npmUser.trim() : '',
+    // Connection selection: 'auto' prefers App, then PAT, then the environment.
+    authMode: ['auto', 'app', 'pat', 'env'].includes(config.authMode) ? config.authMode : 'auto',
+    patEnvName: typeof config.patEnvName === 'string' && config.patEnvName ? config.patEnvName : 'GITHUB_TOKEN',
+    readOnly: config.readOnly === true,
+  }
+}
+
+/** Append-only record of write actions taken through this plugin. */
+function auditPath() {
+  const home = process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
+  return path.join(home, 'storages', 'dsh-github-console', 'audit.ndjson')
+}
+
+async function appendAudit(entry) {
+  try {
+    const target = auditPath()
+    await fs.mkdir(path.dirname(target), { recursive: true })
+    await fs.appendFile(target, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`, 'utf8')
+  } catch {
+    /* auditing never breaks an action */
+  }
+}
+
+async function readAudit(limit = 50) {
+  try {
+    const text = await fs.readFile(auditPath(), 'utf8')
+    const lines = text.trim().split('\n').filter(Boolean)
+    return lines.slice(-Math.max(1, Math.min(500, limit))).map((line) => {
+      try {
+        return JSON.parse(line)
+      } catch {
+        return { raw: line }
+      }
+    })
+  } catch {
+    return []
   }
 }
 
@@ -724,7 +766,7 @@ function createGithub(ctx, cfg, transport) {
   }
 
   async function call(pathname, options = {}) {
-    const { method = 'GET', body, auth = 'installation', headers = {}, rawBody = false } = options
+    const { method = 'GET', body, auth = 'auto', headers = {}, rawBody = false } = options
     const init = { method, headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...headers } }
     if (auth === 'app') {
       const app = await readApp()
@@ -732,8 +774,21 @@ function createGithub(ctx, cfg, transport) {
       init.headers.Authorization = `Bearer ${appJwt(app)}`
     } else if (auth === 'installation') {
       init.headers.Authorization = `Bearer ${await installationToken()}`
-    } else {
+    } else if (auth !== 'auto') {
       init.headers.Authorization = `Bearer ${auth}`
+    } else {
+      const current = await resolveAuth()
+      if (current.kind === 'app') {
+        init.headers.Authorization = `Bearer ${await installationToken()}`
+      } else if (current.kind === 'pat' || current.kind === 'env') {
+        init.headers.Authorization = `Bearer ${current.token}`
+      } else {
+        throw new GhError(
+          401,
+          'AUTH_MISSING',
+          '还没有可用的 GitHub 连接：在面板「状态」里选一种（GitHub App / 个人访问令牌 / 环境变量）',
+        )
+      }
     }
     if (body !== undefined) {
       if (rawBody) {
@@ -916,6 +971,132 @@ function createGithub(ctx, cfg, transport) {
     return { ok: true }
   }
 
+  async function readPat() {
+    const record = await readRecord(PAT_CRED)
+    return record && typeof record.token === 'string' ? record.token : ''
+  }
+
+  function fingerprint(token) {
+    const text = String(token || '')
+    return text.length <= 4 ? '****' : `****${text.slice(-4)}`
+  }
+
+  /** Ask GitHub who a token belongs to; used before storing a PAT. */
+  async function whoAmI(token) {
+    const response = await transport.request(`${cfg.baseUrl}/user`, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        Authorization: `Bearer ${token}`,
+      },
+    })
+    if (response.status !== 200) {
+      throw new GhError(response.status, response.status === 401 ? 'AUTH_EXPIRED' : 'HTTP_' + response.status, `令牌无效（HTTP ${response.status}）`)
+    }
+    const data = JSON.parse(response.text || '{}')
+    const scopes = String(response.headers['x-oauth-scopes'] || '')
+    return { login: data.login || '', id: data.id, name: data.name || '', scopes: scopes ? scopes.split(',').map((item) => item.trim()) : [] }
+  }
+
+  let authCache = null
+
+  /**
+   * Pick the connection to use. Order is App → PAT → environment unless the
+   * profile pins one; the active choice is remembered in credentials.
+   */
+  async function resolveAuth() {
+    if (authCache && Date.now() - authCache.at < 30000) return authCache.value
+    const stored = await readRecord(AUTH_CRED).catch(() => undefined)
+    const storedKind = stored && typeof stored.kind === 'string' ? stored.kind : ''
+    const preferred = cfg.authMode !== 'auto' ? cfg.authMode : storedKind || 'auto'
+    const order =
+      preferred === 'app'
+        ? ['app']
+        : preferred === 'pat'
+          ? ['pat']
+          : preferred === 'env'
+            ? ['env']
+            : ['app', 'pat', 'env']
+    let value = { kind: 'none' }
+    for (const kind of order) {
+      if (kind === 'app') {
+        const app = await readApp()
+        if (!app) continue
+        const installation = await selectedInstallation().catch(() => undefined)
+        if (!installation) continue
+        value = {
+          kind: 'app',
+          account: installation.account,
+          installationId: installation.id,
+          permissions: installation.permissions || {},
+        }
+        break
+      }
+      if (kind === 'pat') {
+        const token = await readPat()
+        if (!token) continue
+        value = { kind: 'pat', token, fingerprint: fingerprint(token) }
+        break
+      }
+      if (kind === 'env') {
+        const token = process.env[cfg.patEnvName] || ''
+        if (!token) continue
+        value = { kind: 'env', token, fingerprint: fingerprint(token), envName: cfg.patEnvName }
+        break
+      }
+    }
+    authCache = { at: Date.now(), value }
+    return value
+  }
+
+  /**
+   * What the active connection can do. An installation token is scoped by the
+   * App's permissions and cannot read notifications or search code; a user token
+   * can do both.
+   */
+  function capabilitiesOf(auth) {
+    const none = {
+      repoRead: false,
+      repoWrite: false,
+      pullWrite: false,
+      issueWrite: false,
+      actionsWrite: false,
+      workflowsWrite: false,
+      adminWrite: false,
+      notifications: false,
+      codeSearch: false,
+      userLevel: false,
+    }
+    if (auth.kind === 'app') {
+      const p = auth.permissions || {}
+      return {
+        ...none,
+        repoRead: true,
+        repoWrite: p.contents === 'write',
+        pullWrite: p.pull_requests === 'write',
+        issueWrite: p.issues === 'write',
+        actionsWrite: p.actions === 'write',
+        workflowsWrite: p.workflows === 'write',
+        adminWrite: p.administration === 'write',
+      }
+    }
+    if (auth.kind === 'pat' || auth.kind === 'env') {
+      return {
+        repoRead: true,
+        repoWrite: true,
+        pullWrite: true,
+        issueWrite: true,
+        actionsWrite: true,
+        workflowsWrite: true,
+        adminWrite: true,
+        notifications: true,
+        codeSearch: true,
+        userLevel: true,
+      }
+    }
+    return none
+  }
+
   async function status() {
     const app = await readApp()
     const installError = []
@@ -959,6 +1140,22 @@ function createGithub(ctx, cfg, transport) {
       network.hint = ''
     }
     const tokenReady = Boolean(installationTokenCache)
+    // The active connection decides which capabilities the UI may offer.
+    const authState = await resolveAuth().catch(() => ({ kind: 'none' }))
+    const capabilities = capabilitiesOf(authState)
+    let login = authState.account || ''
+    let tokenScopes = []
+    if ((authState.kind === 'pat' || authState.kind === 'env') && authState.token) {
+      try {
+        const me = await whoAmI(authState.token)
+        login = me.login
+        tokenScopes = me.scopes || []
+      } catch (error) {
+        installError.push(`当前令牌无效：${errorMessage(error)}`)
+      }
+    }
+    const patToken = await readPat().catch(() => '')
+    const envToken = process.env[cfg.patEnvName] || ''
     const base = {
       version: PLUGIN_VERSION,
       apiBase: cfg.baseUrl,
@@ -988,9 +1185,28 @@ function createGithub(ctx, cfg, transport) {
         ? { expiresAt: new Date(installationTokenCache.expiresAt).toISOString() }
         : null,
       publish: { branch: cfg.publishBranch, topic: cfg.topic, marketIndexUrls: cfg.marketIndexUrls },
+      authMode: cfg.authMode,
+      auth: {
+        kind: authState.kind,
+        account: login,
+        scopes: tokenScopes,
+        capabilities,
+        readOnly: cfg.readOnly || !capabilities.repoWrite,
+        readOnlyReason: cfg.readOnly
+          ? '配置里把 readOnly 设成了 true'
+          : !capabilities.repoWrite
+            ? '当前连接没有写权限（App 只读安装，或令牌是只读的）'
+            : '',
+      },
+      connections: {
+        app: Boolean(app),
+        pat: { configured: Boolean(patToken), fingerprint: patToken ? fingerprint(patToken) : '' },
+        env: { name: cfg.patEnvName, present: Boolean(envToken), fingerprint: envToken ? fingerprint(envToken) : '' },
+      },
       errors,
       network,
     }
+    if (authState.kind !== 'app') return base
     if (!app || !installation) return base
     try {
       const viewer = await call('/installation/repositories?per_page=1')
@@ -1164,6 +1380,40 @@ function createGithub(ctx, cfg, transport) {
     status,
     installations,
     selectedInstallation,
+    resolveAuth,
+    capabilitiesOf,
+    whoAmI,
+    fingerprint,
+    useConnection: async (kind) => {
+      if (!['app', 'pat', 'env'].includes(kind)) throw new Error(`未知连接类型：${kind}`)
+      if (kind === 'app') {
+        const app = await readApp()
+        if (!app) throw new Error('还没有注册 GitHub App')
+        const installation = await selectedInstallation()
+        if (!installation) throw new Error('App 还没有安装到任何账号')
+      }
+      if (kind === 'pat' && !(await readPat())) throw new Error('还没有保存个人访问令牌')
+      if (kind === 'env' && !process.env[cfg.patEnvName]) throw new Error(`环境变量 ${cfg.patEnvName} 没有设置`)
+      await writeRecord(AUTH_CRED, { kind })
+      authCache = null
+      return resolveAuth()
+    },
+    setPat: async (token) => {
+      const value = String(token || '').trim()
+      if (!value) throw new Error('令牌不能为空')
+      const me = await whoAmI(value)
+      await writeRecord(PAT_CRED, { token: value, login: me.login, scopes: me.scopes, addedAt: new Date().toISOString() })
+      await writeRecord(AUTH_CRED, { kind: 'pat' })
+      authCache = null
+      return { login: me.login, fingerprint: fingerprint(value), scopes: me.scopes }
+    },
+    clearPat: async () => {
+      await deleteRecord(PAT_CRED)
+      const stored = await readRecord(AUTH_CRED).catch(() => undefined)
+      if (stored && stored.kind === 'pat') await writeRecord(AUTH_CRED, { kind: 'app' })
+      authCache = null
+      return { ok: true }
+    },
     selectInstallation: async (id) => {
       const list = await installations()
       const match = list.find((item) => String(item.id) === String(id))
@@ -2221,6 +2471,32 @@ export function apply(ctx, rawConfig) {
 
   const discover = (extra) => discoverPlugins(discoveryRoots(extra))
 
+  // Every mutating path records who did what, so a console leaves a trail.
+  const audited = async (action, target, run) => {
+    const started = Date.now()
+    try {
+      const result = await run()
+      await appendAudit({ action, target, ok: true, ms: Date.now() - started })
+      return result
+    } catch (error) {
+      await appendAudit({ action, target, ok: false, detail: errorMessage(error).slice(0, 300), ms: Date.now() - started })
+      throw error
+    }
+  }
+
+  // Write actions are refused up front when the active connection cannot write.
+  const requireWrite = async (capability = 'repoWrite') => {
+    if (cfg.readOnly) throw new Error('只读模式已开启（配置 readOnly: true），写操作已禁用')
+    const auth = await gh.resolveAuth()
+    const capabilities = gh.capabilitiesOf(auth)
+    if (!capabilities[capability]) {
+      throw new Error(
+        `当前连接（${auth.kind}）没有 ${capability} 权限：到「状态 → 连接方式」换一个带写权限的连接，或给 App 补权限`,
+      )
+    }
+    return auth
+  }
+
   async function withToken() {
     if (!bridgeToken) {
       const credentials = await gh.waitForCredentials()
@@ -2389,6 +2665,24 @@ export function apply(ctx, rawConfig) {
     const route = `${request.method} ${url.pathname}`
     const args = body && typeof body === 'object' ? body : {}
 
+    if (route === 'POST /github-console/api/auth/use') {
+      const auth = await gh.useConnection(args.kind)
+      await appendAudit({ action: 'auth.use', account: auth.account || auth.fingerprint || '', detail: args.kind })
+      return sendJson(response, 200, { active: auth.kind, ok: true })
+    }
+    if (route === 'POST /github-console/api/auth/pat') {
+      const result = await gh.setPat(args.token)
+      await appendAudit({ action: 'auth.pat-set', account: result.login, detail: result.fingerprint })
+      return sendJson(response, 200, { ok: true, login: result.login, fingerprint: result.fingerprint, scopes: result.scopes })
+    }
+    if (route === 'POST /github-console/api/auth/pat/clear') {
+      await gh.clearPat()
+      await appendAudit({ action: 'auth.pat-clear', account: '', detail: '' })
+      return sendJson(response, 200, { ok: true })
+    }
+    if (route === 'POST /github-console/api/audit') {
+      return sendJson(response, 200, { path: auditPath(), items: await readAudit(args.limit || 50) })
+    }
     if (route === 'POST /github-console/api/status') {
       return sendJson(response, 200, { ...(await gh.status()), bridge: bridgeStatus() })
     }
@@ -2430,10 +2724,13 @@ export function apply(ctx, rawConfig) {
       return sendJson(response, 200, await gh.readFile(args.owner, args.name, args.path, args.ref))
     }
     if (route === 'POST /github-console/api/file/write') {
+      await requireWrite('repoWrite')
       return sendJson(
         response,
         200,
-        await gh.writeFile(args.owner, args.name, args.path, args.text, args.message, args.sha, args.ref),
+        await audited('file.write', `${args.owner}/${args.name}:${args.path}`, () =>
+          gh.writeFile(args.owner, args.name, args.path, args.text, args.message, args.sha, args.ref),
+        ),
       )
     }
     if (route === 'POST /github-console/api/issues') {
@@ -2554,8 +2851,10 @@ export function apply(ctx, rawConfig) {
       return sendJson(response, 200, await discover(args.root))
     }
     if (route === 'POST /github-console/api/publish/run') {
+      await requireWrite('repoWrite')
       const dir = resolveDir(args.dir)
       const job = jobs.create({ dir, owner: args.owner, repo: args.repo })
+      await appendAudit({ action: 'publish.run', target: `${args.owner}/${args.repo}`, ok: true })
       void runPublish({ job, gh, cfg, dir, owner: args.owner, repo: args.repo, version: args.version, notes: args.notes, opts: args })
       return sendJson(response, 200, { jobId: job.id })
     }
@@ -2705,12 +3004,17 @@ export function apply(ctx, rawConfig) {
   register({
     name: 'gh_auth',
     description:
-      'GitHub App sign-in steps. action=start returns the local setup URL that registers a GitHub App in the user\'s own account (the browser posts the manifest to GitHub); action=installations lists installations; action=select picks an installation id.',
+      'GitHub connection management. action=start registers a GitHub App; installations/select manage App installations; use switches the active connection (app | pat | env); pat-set stores a user access token in the credential service and makes it active; pat-clear removes it; capabilities reports what the active connection may do (notifications and code search need a user token, not an installation token).',
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['start', 'installations', 'select'] },
+        action: {
+          type: 'string',
+          enum: ['start', 'installations', 'select', 'use', 'pat-set', 'pat-clear', 'capabilities'],
+        },
         installationId: { type: 'string', description: 'Installation id, for action=select' },
+        mode: { type: 'string', enum: ['app', 'pat', 'env'], description: 'Connection kind, for action=use' },
+        token: { type: 'string', description: 'User access token (PAT), for action=pat-set. Stored in the credential service only.' },
       },
       required: ['action'],
       additionalProperties: false,
@@ -2719,6 +3023,8 @@ export function apply(ctx, rawConfig) {
     async execute(args) {
       if (args.action === 'start') {
         const base = String(process.env.DSH_WEB_URL || '').replace(/\/+$/, '')
+        const state = gh.beginManifest()
+        void state
         return {
           setupUrl: base ? `${base}${PREFIX}/setup` : `${PREFIX}/setup`,
           next: base
@@ -2728,7 +3034,42 @@ export function apply(ctx, rawConfig) {
       }
       if (args.action === 'installations') return { items: await gh.installations() }
       if (args.action === 'select') return gh.selectInstallation(args.installationId)
+      if (args.action === 'use') {
+        const auth = await gh.useConnection(args.mode)
+        await appendAudit({ action: 'auth.use', account: auth.account || auth.fingerprint || '', detail: args.mode })
+        return { active: auth.kind, capabilities: gh.capabilitiesOf(auth) }
+      }
+      if (args.action === 'pat-set') {
+        if (!args.token) throw new Error('action=pat-set 需要 token')
+        const result = await gh.setPat(args.token)
+        await appendAudit({ action: 'auth.pat-set', account: result.login, detail: result.fingerprint })
+        return { ...result, next: 'PAT 已保存并设为当前连接；不需要时用 action=pat-clear 删除' }
+      }
+      if (args.action === 'pat-clear') {
+        await gh.clearPat()
+        await appendAudit({ action: 'auth.pat-clear', account: '', detail: '' })
+        return { ok: true }
+      }
+      if (args.action === 'capabilities') {
+        const state = await gh.status()
+        return { auth: state.auth, connections: state.connections, authMode: state.authMode }
+      }
       throw new Error(`未知 action：${args.action}`)
+    },
+  })
+
+  register({
+    name: 'gh_audit',
+    description:
+      'Read the local audit trail of write actions this plugin performed: time, action, account, target and result. Newest last. Files stay on this machine.',
+    parameters: {
+      type: 'object',
+      properties: { limit: { type: 'integer', minimum: 1, maximum: 500, description: 'How many recent entries, default 50' } },
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
+    async execute(args) {
+      return { path: auditPath(), items: await readAudit(args.limit || 50) }
     },
   })
 

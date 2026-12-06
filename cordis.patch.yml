@@ -15,3 +15,6 @@
         caFile: ''
         requestTimeoutMs: 20000
         npmUser: 'artbnjk'
+        authMode: 'auto'
+        patEnvName: 'GITHUB_TOKEN'
+        readOnly: false
