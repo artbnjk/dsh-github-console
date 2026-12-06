@@ -23,7 +23,7 @@ import zlib from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import { promises as dnsPromises, Resolver } from 'node:dns'
 
-const PLUGIN_VERSION = '0.3.0'
+const PLUGIN_VERSION = '0.4.0'
 const APP_CRED = 'github-console/app'
 const INSTALL_CRED = 'github-console/install'
 const BRIDGE_CRED = 'github-console/bridge'
@@ -33,6 +33,8 @@ const INDEX_CRED = 'github-console/index'
 // switching does not throw away another connection's credentials.
 const PAT_CRED = 'github-console/pat'
 const AUTH_CRED = 'github-console/active'
+// App user authorization (user-to-server): short-lived token plus a refresh token.
+const OAUTH_CRED = 'github-console/oauth'
 const DEFAULT_API = 'https://api.github.com'
 const PREFIX = '/github-console'
 const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url))
@@ -41,7 +43,7 @@ const INSTALL_TOKEN_MARGIN_MS = 5 * 60 * 1000
 
 // A credential key outside "<scope>/<id>" poisons the whole credentials document
 // and aborts the next startup, so refuse to run with a malformed key.
-for (const key of [APP_CRED, INSTALL_CRED, BRIDGE_CRED, INDEX_CRED, PAT_CRED, AUTH_CRED]) {
+for (const key of [APP_CRED, INSTALL_CRED, BRIDGE_CRED, INDEX_CRED, PAT_CRED, AUTH_CRED, OAUTH_CRED]) {
   if (!/^[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*$/.test(key)) {
     throw new Error(`Invalid credential key "${key}": expected "<scope>/<id>"`)
   }
@@ -381,18 +383,20 @@ function createTransport(cfg) {
     return routes
   }
 
-  function rawRequest(options, body, timeoutMs) {
+  function rawRequest(options, body, timeoutMs, binary = false) {
     return new Promise((resolve, reject) => {
       const request = https.request(options, (response) => {
         const chunks = []
         response.on('data', (chunk) => chunks.push(chunk))
-        response.on('end', () =>
+        response.on('end', () => {
+          const joined = Buffer.concat(chunks)
           resolve({
             status: response.statusCode || 0,
             headers: response.headers,
-            text: Buffer.concat(chunks).toString('utf8'),
-          }),
-        )
+            text: binary ? '' : joined.toString('utf8'),
+            buffer: binary ? joined : null,
+          })
+        })
         response.on('error', reject)
       })
       request.setTimeout(timeoutMs, () => request.destroy(new Error('ETIMEDOUT')))
@@ -458,6 +462,7 @@ function createTransport(cfg) {
           { method: options.method, host, port, path, headers, agent, servername: host },
           options.body,
           cfg.requestTimeoutMs,
+          options.binary === true,
         )
       } finally {
         tunnel.destroy()
@@ -479,6 +484,7 @@ function createTransport(cfg) {
       },
       options.body,
       cfg.requestTimeoutMs,
+      options.binary === true,
     )
   }
 
@@ -780,7 +786,7 @@ function createGithub(ctx, cfg, transport) {
       const current = await resolveAuth()
       if (current.kind === 'app') {
         init.headers.Authorization = `Bearer ${await installationToken()}`
-      } else if (current.kind === 'pat' || current.kind === 'env') {
+      } else if (current.kind === 'pat' || current.kind === 'env' || current.kind === 'oauth') {
         init.headers.Authorization = `Bearer ${current.token}`
       } else {
         throw new GhError(
@@ -1000,6 +1006,141 @@ function createGithub(ctx, cfg, transport) {
 
   let authCache = null
 
+  /** The App's own OAuth callback must be registered before the authorize step. */
+  async function ensureOAuthCallback(origin) {
+    const app = await readApp()
+    if (!app) throw new Error('还没有注册 GitHub App')
+    if (!app.clientId) throw new Error('这个 App 没有 client_id：请重新注册一次 GitHub App')
+    const callbackUrl = `${origin}${PREFIX}/oauth/callback`
+    let current = null
+    try {
+      current = await call('/app', { auth: 'app' })
+    } catch {
+      current = null
+    }
+    const existing = current && Array.isArray(current.callback_urls) ? current.callback_urls : []
+    let registered = existing.includes(callbackUrl)
+    if (!registered) {
+      // `PATCH /app` is not available for every app type; when it fails the user
+      // registers the callback once in the App settings instead.
+      try {
+        await call('/app', { method: 'PATCH', auth: 'app', body: { callback_urls: [...existing, callbackUrl] } })
+        registered = true
+      } catch {
+        registered = false
+      }
+    }
+    return { callbackUrl, clientId: app.clientId, clientSecret: app.clientSecret, registered }
+  }
+
+  function beginOAuth(origin) {
+    return ensureOAuthCallback(origin).then(({ callbackUrl, clientId, registered }) => {
+      const state = crypto.randomBytes(16).toString('hex')
+      pendingManifests.set(`oauth:${state}`, Date.now())
+      const url = new URL('https://github.com/login/oauth/authorize')
+      url.searchParams.set('client_id', clientId)
+      url.searchParams.set('redirect_uri', callbackUrl)
+      url.searchParams.set('state', state)
+      return {
+        url: url.toString(),
+        state,
+        callbackUrl,
+        callbackRegistered: registered,
+        note: registered
+          ? '打开 url 授权即可'
+          : `先把 ${callbackUrl} 加到 App 设置页（User authorization callback URL）再打开 url，否则 GitHub 会报 redirect_uri 不匹配`,
+      }
+    })
+  }
+
+  async function completeOAuth(code, state, origin) {
+    const key = `oauth:${state}`
+    const startedAt = pendingManifests.get(key)
+    if (!startedAt) throw new Error('OAuth state 不匹配或已过期，请重新发起授权')
+    if (Date.now() - startedAt > 30 * 60 * 1000) {
+      pendingManifests.delete(key)
+      throw new Error('OAuth 授权超时（30 分钟），请重新发起')
+    }
+    const app = await readApp()
+    if (!app || !app.clientId || !app.clientSecret) throw new Error('缺少 App 的 client_id / client_secret')
+    const callbackUrl = `${origin}${PREFIX}/oauth/callback`
+    const response = await transport.request('https://github.com/login/oauth/access_token', {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_id: app.clientId,
+        client_secret: app.clientSecret,
+        code,
+        redirect_uri: callbackUrl,
+      }),
+    })
+    const data = (() => {
+      try {
+        return JSON.parse(response.text || '{}')
+      } catch {
+        return {}
+      }
+    })()
+    if (!data.access_token) {
+      throw new Error(`换取用户令牌失败：${data.error_description || data.error || `HTTP ${response.status}`}`)
+    }
+    pendingManifests.delete(key)
+    const now = Date.now()
+    await writeRecord(OAUTH_CRED, {
+      accessToken: data.access_token,
+      refreshToken: data.refresh_token || '',
+      expiresAt: now + Number(data.expires_in || 28800) * 1000,
+      refreshExpiresAt: data.refresh_token_expires_in ? now + Number(data.refresh_token_expires_in) * 1000 : null,
+      scope: data.scope || '',
+      addedAt: new Date().toISOString(),
+    })
+    authCache = null
+    return { ok: true }
+  }
+
+  async function refreshOAuth() {
+    const record = await readRecord(OAUTH_CRED)
+    if (!record || !record.refreshToken) throw new Error('用户授权已失效且没有 refresh token，请重新授权')
+    const app = await readApp()
+    const response = await transport.request('https://github.com/login/oauth/access_token', {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_id: app.clientId,
+        client_secret: app.clientSecret,
+        grant_type: 'refresh_token',
+        refresh_token: record.refreshToken,
+      }),
+    })
+    const data = (() => {
+      try {
+        return JSON.parse(response.text || '{}')
+      } catch {
+        return {}
+      }
+    })()
+    if (!data.access_token) throw new Error(`刷新用户令牌失败：${data.error_description || data.error || response.status}`)
+    const now = Date.now()
+    await writeRecord(OAUTH_CRED, {
+      ...record,
+      accessToken: data.access_token,
+      refreshToken: data.refresh_token || record.refreshToken,
+      expiresAt: now + Number(data.expires_in || 28800) * 1000,
+      refreshExpiresAt: data.refresh_token_expires_in ? now + Number(data.refresh_token_expires_in) * 1000 : record.refreshExpiresAt,
+    })
+    return readRecord(OAUTH_CRED)
+  }
+
+  async function oauthToken() {
+    const record = await readRecord(OAUTH_CRED)
+    if (!record || !record.accessToken) return ''
+    if (record.expiresAt && Date.now() > record.expiresAt - 120000) {
+      const fresh = await refreshOAuth().catch(() => null)
+      if (fresh && fresh.accessToken) return fresh.accessToken
+    }
+    return record.accessToken
+  }
+
   /**
    * Pick the connection to use. Order is App → PAT → environment unless the
    * profile pins one; the active choice is remembered in credentials.
@@ -1012,11 +1153,13 @@ function createGithub(ctx, cfg, transport) {
     const order =
       preferred === 'app'
         ? ['app']
-        : preferred === 'pat'
-          ? ['pat']
-          : preferred === 'env'
-            ? ['env']
-            : ['app', 'pat', 'env']
+        : preferred === 'oauth'
+          ? ['oauth']
+          : preferred === 'pat'
+            ? ['pat']
+            : preferred === 'env'
+              ? ['env']
+              : ['app', 'oauth', 'pat', 'env']
     let value = { kind: 'none' }
     for (const kind of order) {
       if (kind === 'app') {
@@ -1030,6 +1173,12 @@ function createGithub(ctx, cfg, transport) {
           installationId: installation.id,
           permissions: installation.permissions || {},
         }
+        break
+      }
+      if (kind === 'oauth') {
+        const token = await oauthToken().catch(() => '')
+        if (!token) continue
+        value = { kind: 'oauth', token, fingerprint: fingerprint(token) }
         break
       }
       if (kind === 'pat') {
@@ -1080,7 +1229,7 @@ function createGithub(ctx, cfg, transport) {
         adminWrite: p.administration === 'write',
       }
     }
-    if (auth.kind === 'pat' || auth.kind === 'env') {
+    if (auth.kind === 'pat' || auth.kind === 'env' || auth.kind === 'oauth') {
       return {
         repoRead: true,
         repoWrite: true,
@@ -1155,6 +1304,7 @@ function createGithub(ctx, cfg, transport) {
       }
     }
     const patToken = await readPat().catch(() => '')
+    const oauthState = await readRecord(OAUTH_CRED).catch(() => undefined)
     const envToken = process.env[cfg.patEnvName] || ''
     const base = {
       version: PLUGIN_VERSION,
@@ -1200,6 +1350,10 @@ function createGithub(ctx, cfg, transport) {
       },
       connections: {
         app: Boolean(app),
+        oauth: {
+          configured: Boolean(oauthState && oauthState.accessToken),
+          expiresAt: oauthState && oauthState.expiresAt ? new Date(oauthState.expiresAt).toISOString() : null,
+        },
         pat: { configured: Boolean(patToken), fingerprint: patToken ? fingerprint(patToken) : '' },
         env: { name: cfg.patEnvName, present: Boolean(envToken), fingerprint: envToken ? fingerprint(envToken) : '' },
       },
@@ -1374,6 +1528,146 @@ function createGithub(ctx, cfg, transport) {
     return { ok: true, runId }
   }
 
+  async function pullDetail(owner, name, number) {
+    const repo = repoPath(owner, name)
+    const [pull, files] = await Promise.all([
+      call(`${repo}/pulls/${number}`),
+      call(`${repo}/pulls/${number}/files?per_page=100`),
+    ])
+    return {
+      number: pull.number,
+      title: pull.title,
+      state: pull.state,
+      draft: Boolean(pull.draft),
+      user: pull.user ? pull.user.login : '',
+      head: pull.head ? pull.head.ref : '',
+      base: pull.base ? pull.base.ref : '',
+      mergeable: pull.mergeable,
+      mergeableState: pull.mergeable_state || '',
+      additions: pull.additions,
+      deletions: pull.deletions,
+      changedFiles: pull.changed_files,
+      body: pull.body || '',
+      htmlUrl: pull.html_url,
+      updatedAt: pull.updated_at,
+      files: (Array.isArray(files) ? files : []).map((file) => ({
+        path: file.filename,
+        status: file.status,
+        additions: file.additions,
+        deletions: file.deletions,
+        patch: file.patch ? String(file.patch).slice(0, 6000) : '',
+      })),
+    }
+  }
+
+  async function addPullComment(owner, name, number, body, line) {
+    const repo = repoPath(owner, name)
+    if (!body || !String(body).trim()) throw new Error('评论内容不能为空')
+    if (line && line.path) {
+      const json = await call(`${repo}/pulls/${number}/comments`, {
+        method: 'POST',
+        body: { body, path: line.path, line: Number(line.number), side: line.side || 'RIGHT' },
+      })
+      return { id: json.id, inline: true, htmlUrl: json.html_url }
+    }
+    const json = await call(`${repo}/issues/${number}/comments`, { method: 'POST', body: { body } })
+    return { id: json.id, inline: false, htmlUrl: json.html_url }
+  }
+
+  async function submitReview(owner, name, number, event, body) {
+    const allowed = ['APPROVE', 'REQUEST_CHANGES', 'COMMENT']
+    if (!allowed.includes(event)) throw new Error(`event 必须是 ${allowed.join(' / ')}`)
+    if (event === 'REQUEST_CHANGES' && !String(body || '').trim()) {
+      throw new Error('请求修改必须写理由')
+    }
+    const repo = repoPath(owner, name)
+    const json = await call(`${repo}/pulls/${number}/reviews`, { method: 'POST', body: { event, body: body || '' } })
+    return { id: json.id, state: json.state, htmlUrl: json.html_url }
+  }
+
+  async function updateIssue(owner, name, number, patch) {
+    const repo = repoPath(owner, name)
+    const body = {}
+    for (const key of ['title', 'body', 'state', 'state_reason', 'milestone']) {
+      if (patch[key] !== undefined) body[key] = patch[key]
+    }
+    if (Array.isArray(patch.labels)) body.labels = patch.labels
+    if (Array.isArray(patch.assignees)) body.assignees = patch.assignees
+    if (Object.keys(body).length === 0) throw new Error('没有要修改的字段')
+    const json = await call(`${repo}/issues/${number}`, { method: 'PATCH', body })
+    return {
+      number: json.number,
+      title: json.title,
+      state: json.state,
+      labels: (json.labels || []).map((label) => (typeof label === 'string' ? label : label.name)),
+      assignees: (json.assignees || []).map((item) => item.login),
+      htmlUrl: json.html_url,
+    }
+  }
+
+  async function listWorkflows(owner, name) {
+    const repo = repoPath(owner, name)
+    const json = await call(`${repo}/actions/workflows?per_page=50`)
+    return {
+      items: (json.workflows || []).map((item) => ({
+        id: item.id,
+        name: item.name,
+        path: item.path,
+        state: item.state,
+        htmlUrl: item.html_url,
+      })),
+    }
+  }
+
+  async function dispatchNamedWorkflow(owner, name, workflow, ref, inputs) {
+    const repo = repoPath(owner, name)
+    if (!workflow) throw new Error('需要 workflow（文件名或 id）')
+    await call(`${repo}/actions/workflows/${encodeURIComponent(workflow)}/dispatches`, {
+      method: 'POST',
+      body: { ref: ref || 'main', ...(inputs && Object.keys(inputs).length ? { inputs } : {}) },
+    })
+    return { dispatched: true, workflow, ref: ref || 'main', inputs: inputs || {} }
+  }
+
+  async function runLog(owner, name, runId, tailLines = 120) {
+    const repo = repoPath(owner, name)
+    const token = await installationToken()
+    // The archive answers 302 to a signed objects.githubusercontent.com URL, and
+    // both hosts are hijacked on some machines, so follow the redirect through
+    // the same resilient transport instead of global fetch.
+    let url = `${cfg.baseUrl}${repo}/actions/runs/${runId}/logs`
+    let withAuth = true
+    let response = null
+    for (let hop = 0; hop < 5; hop++) {
+      response = await transport.request(url, {
+        headers: withAuth ? { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' } : { Accept: '*/*' },
+        binary: true,
+      })
+      const location = response.headers && response.headers.location
+      if (response.status >= 300 && response.status < 400 && location) {
+        url = new URL(location, url).href
+        withAuth = new URL(url).hostname === new URL(cfg.baseUrl).hostname
+        continue
+      }
+      break
+    }
+    if (!response || response.status !== 200 || !response.buffer) {
+      throw new GhError(response ? response.status : 0, 'LOG_UNAVAILABLE', `取日志失败（HTTP ${response ? response.status : '?'}）`)
+    }
+    const entries = unzipEntries(response.buffer)
+    const pick =
+      entries.find((entry) => /Publish\.txt$/i.test(entry.name)) ||
+      entries.find((entry) => /\.txt$/i.test(entry.name)) ||
+      entries[entries.length - 1]
+    const lines = pick ? pick.text.split('\n') : []
+    return {
+      runId,
+      files: entries.map((entry) => entry.name),
+      name: pick ? pick.name : '',
+      tail: lines.slice(-Math.max(10, Math.min(2000, tailLines))).join('\n'),
+    }
+  }
+
   return {
     call,
     installToken: installationToken,
@@ -1385,13 +1679,14 @@ function createGithub(ctx, cfg, transport) {
     whoAmI,
     fingerprint,
     useConnection: async (kind) => {
-      if (!['app', 'pat', 'env'].includes(kind)) throw new Error(`未知连接类型：${kind}`)
+      if (!['app', 'oauth', 'pat', 'env'].includes(kind)) throw new Error(`未知连接类型：${kind}`)
       if (kind === 'app') {
         const app = await readApp()
         if (!app) throw new Error('还没有注册 GitHub App')
         const installation = await selectedInstallation()
         if (!installation) throw new Error('App 还没有安装到任何账号')
       }
+      if (kind === 'oauth' && !(await oauthToken().catch(() => ''))) throw new Error('还没有完成 App 用户授权')
       if (kind === 'pat' && !(await readPat())) throw new Error('还没有保存个人访问令牌')
       if (kind === 'env' && !process.env[cfg.patEnvName]) throw new Error(`环境变量 ${cfg.patEnvName} 没有设置`)
       await writeRecord(AUTH_CRED, { kind })
@@ -1424,6 +1719,15 @@ function createGithub(ctx, cfg, transport) {
     },
     beginManifest,
     completeManifest,
+    beginOAuth,
+    completeOAuth,
+    clearOAuth: async () => {
+      await deleteRecord(OAUTH_CRED)
+      const stored = await readRecord(AUTH_CRED).catch(() => undefined)
+      if (stored && stored.kind === 'oauth') await writeRecord(AUTH_CRED, { kind: 'app' })
+      authCache = null
+      return { ok: true }
+    },
     resetApp,
     appConfigured: async () => Boolean(await readApp()),
     waitForCredentials,
@@ -1441,6 +1745,13 @@ function createGithub(ctx, cfg, transport) {
     mergePull,
     listRuns,
     rerunWorkflow,
+    pullDetail,
+    addPullComment,
+    submitReview,
+    updateIssue,
+    listWorkflows,
+    dispatchNamedWorkflow,
+    runLog,
   }
 }
 
@@ -2184,6 +2495,71 @@ async function npmPublishState(gh, cfg, { owner, repo, dir }) {
   }
 }
 
+function unzipEntries(buffer) {
+  // GitHub log archives use data descriptors, so sizes come from the central
+  // directory rather than the local header. Minimal deflate-only reader.
+  const entries = []
+  let eocd = -1
+  for (let i = buffer.length - 22; i >= Math.max(0, buffer.length - 70000); i--) {
+    if (buffer.readUInt32LE(i) === 0x06054b50) {
+      eocd = i
+      break
+    }
+  }
+  const read = (offset, nameLength, extraLength) => {
+    const method = buffer.readUInt16LE(offset + 10)
+    const compressed = buffer.readUInt32LE(offset + 20)
+    const name = buffer.subarray(offset + 46, offset + 46 + nameLength).toString('utf8')
+    const localOffset = buffer.readUInt32LE(offset + 42)
+    const localNameLength = buffer.readUInt16LE(localOffset + 26)
+    const localExtraLength = buffer.readUInt16LE(localOffset + 28)
+    const dataStart = localOffset + 30 + localNameLength + localExtraLength
+    const data = buffer.subarray(dataStart, dataStart + compressed)
+    let text = ''
+    try {
+      text = method === 0 ? data.toString('utf8') : zlib.inflateRawSync(data).toString('utf8')
+    } catch {
+      text = ''
+    }
+    entries.push({ name, text })
+    void extraLength
+  }
+  if (eocd >= 0) {
+    const count = buffer.readUInt16LE(eocd + 10)
+    let offset = buffer.readUInt32LE(eocd + 16)
+    for (let index = 0; index < count; index++) {
+      if (buffer.readUInt32LE(offset) !== 0x02014b50) break
+      const nameLength = buffer.readUInt16LE(offset + 28)
+      const extraLength = buffer.readUInt16LE(offset + 30)
+      const commentLength = buffer.readUInt16LE(offset + 32)
+      read(offset, nameLength, extraLength)
+      offset += 46 + nameLength + extraLength + commentLength
+    }
+    if (entries.length) return entries
+  }
+  // Fallback: walk local headers (works when sizes are present).
+  let offset = 0
+  while (offset + 30 <= buffer.length) {
+    if (buffer.readUInt32LE(offset) !== 0x04034b50) break
+    const method = buffer.readUInt16LE(offset + 8)
+    const compressed = buffer.readUInt32LE(offset + 18)
+    const nameLength = buffer.readUInt16LE(offset + 26)
+    const extraLength = buffer.readUInt16LE(offset + 28)
+    const name = buffer.subarray(offset + 30, offset + 30 + nameLength).toString('utf8')
+    const dataStart = offset + 30 + nameLength + extraLength
+    const data = buffer.subarray(dataStart, dataStart + compressed)
+    let text = ''
+    try {
+      text = method === 0 ? data.toString('utf8') : zlib.inflateRawSync(data).toString('utf8')
+    } catch {
+      text = ''
+    }
+    entries.push({ name, text })
+    offset = dataStart + compressed
+  }
+  return entries
+}
+
 async function probeMarket(input, gh, cfg) {
   const checkedAt = new Date().toISOString()
   const results = []
@@ -2665,6 +3041,14 @@ export function apply(ctx, rawConfig) {
     const route = `${request.method} ${url.pathname}`
     const args = body && typeof body === 'object' ? body : {}
 
+    if (route === 'POST /github-console/api/auth/oauth/start') {
+      return sendJson(response, 200, await gh.beginOAuth(requestOrigin(request)))
+    }
+    if (route === 'POST /github-console/api/auth/oauth/clear') {
+      await gh.clearOAuth()
+      await appendAudit({ action: 'auth.oauth-clear', account: '', ok: true })
+      return sendJson(response, 200, { ok: true })
+    }
     if (route === 'POST /github-console/api/auth/use') {
       const auth = await gh.useConnection(args.kind)
       await appendAudit({ action: 'auth.use', account: auth.account || auth.fingerprint || '', detail: args.kind })
@@ -2730,6 +3114,70 @@ export function apply(ctx, rawConfig) {
         200,
         await audited('file.write', `${args.owner}/${args.name}:${args.path}`, () =>
           gh.writeFile(args.owner, args.name, args.path, args.text, args.message, args.sha, args.ref),
+        ),
+      )
+    }
+    if (route === 'POST /github-console/api/pull/detail') {
+      return sendJson(response, 200, await gh.pullDetail(args.owner, args.name, args.number))
+    }
+    if (route === 'POST /github-console/api/pull/comment') {
+      await requireWrite('pullWrite')
+      return sendJson(
+        response,
+        200,
+        await audited('pull.comment', `${args.owner}/${args.name}#${args.number}`, () =>
+          gh.addPullComment(args.owner, args.name, args.number, args.body, args.path ? { path: args.path, number: args.line } : null),
+        ),
+      )
+    }
+    if (route === 'POST /github-console/api/pull/review') {
+      await requireWrite('pullWrite')
+      return sendJson(
+        response,
+        200,
+        await audited('pull.review', `${args.owner}/${args.name}#${args.number} ${args.event}`, () =>
+          gh.submitReview(args.owner, args.name, args.number, args.event, args.body),
+        ),
+      )
+    }
+    if (route === 'POST /github-console/api/pull/merge') {
+      await requireWrite('pullWrite')
+      if (args.confirm !== true) return sendJson(response, 400, { error: '合并需要 confirm: true', code: 'INVALID' })
+      return sendJson(
+        response,
+        200,
+        await audited('pull.merge', `${args.owner}/${args.name}#${args.number} ${args.method || 'squash'}`, () =>
+          gh.mergePull(args.owner, args.name, args.number, args.method),
+        ),
+      )
+    }
+    if (route === 'POST /github-console/api/issue/update') {
+      await requireWrite('issueWrite')
+      const patch = {}
+      for (const key of ['title', 'body', 'state', 'labels', 'assignees', 'milestone']) {
+        if (args[key] !== undefined) patch[key] = args[key]
+      }
+      return sendJson(
+        response,
+        200,
+        await audited('issue.update', `${args.owner}/${args.name}#${args.number}`, () =>
+          gh.updateIssue(args.owner, args.name, args.number, patch),
+        ),
+      )
+    }
+    if (route === 'POST /github-console/api/actions/log') {
+      return sendJson(response, 200, await gh.runLog(args.owner, args.name, args.runId, args.tailLines || 120))
+    }
+    if (route === 'POST /github-console/api/workflows') {
+      return sendJson(response, 200, await gh.listWorkflows(args.owner, args.name))
+    }
+    if (route === 'POST /github-console/api/workflows/dispatch') {
+      await requireWrite('workflowsWrite')
+      return sendJson(
+        response,
+        200,
+        await audited('workflow.dispatch', `${args.owner}/${args.name}:${args.workflow}`, () =>
+          gh.dispatchNamedWorkflow(args.owner, args.name, args.workflow, args.ref, args.inputs),
         ),
       )
     }
@@ -2890,6 +3338,22 @@ export function apply(ctx, rawConfig) {
         await handleCallback(request, response, url)
         return
       }
+      if (url.pathname === `${PREFIX}/oauth/callback`) {
+        const code = url.searchParams.get('code')
+        const state = url.searchParams.get('state')
+        if (!code) {
+          sendHtml(response, 400, '授权失败', url.searchParams.get('error_description') || '没有收到 code')
+          return
+        }
+        try {
+          await gh.completeOAuth(code, state, requestOrigin(request))
+          await appendAudit({ action: 'auth.oauth', account: '', ok: true })
+          sendHtml(response, 200, '已授权', 'App 的用户授权已保存，可以关闭此页面回到 DSH：现在可以读取通知与做代码搜索了。')
+        } catch (failure) {
+          sendHtml(response, 400, '授权未完成', errorMessage(failure))
+        }
+        return
+      }
       if (url.pathname === `${PREFIX}/icon.svg`) {
         // The index references ../icon.svg relative to /github-console/market/index.json.
         const svg = await fs.readFile(path.join(PLUGIN_DIR, 'icon.svg')).catch(() => null)
@@ -3010,10 +3474,10 @@ export function apply(ctx, rawConfig) {
       properties: {
         action: {
           type: 'string',
-          enum: ['start', 'installations', 'select', 'use', 'pat-set', 'pat-clear', 'capabilities'],
+          enum: ['start', 'installations', 'select', 'use', 'pat-set', 'pat-clear', 'oauth-start', 'oauth-clear', 'capabilities'],
         },
         installationId: { type: 'string', description: 'Installation id, for action=select' },
-        mode: { type: 'string', enum: ['app', 'pat', 'env'], description: 'Connection kind, for action=use' },
+        mode: { type: 'string', enum: ['app', 'oauth', 'pat', 'env'], description: 'Connection kind, for action=use' },
         token: { type: 'string', description: 'User access token (PAT), for action=pat-set. Stored in the credential service only.' },
       },
       required: ['action'],
@@ -3048,6 +3512,18 @@ export function apply(ctx, rawConfig) {
       if (args.action === 'pat-clear') {
         await gh.clearPat()
         await appendAudit({ action: 'auth.pat-clear', account: '', detail: '' })
+        return { ok: true }
+      }
+      if (args.action === 'oauth-start') {
+        // Registers the App's OAuth callback, then returns the authorize URL.
+        const origin = webOrigin()
+        if (!origin) throw new Error('拿不到本机 web 地址：请在面板「状态 → 连接方式」里点授权')
+        const result = await gh.beginOAuth(origin)
+        return { ...result, next: '打开 url 授权；回调页会保存用户令牌，然后 action=use mode=oauth' }
+      }
+      if (args.action === 'oauth-clear') {
+        await gh.clearOAuth()
+        await appendAudit({ action: 'auth.oauth-clear', account: '', ok: true })
         return { ok: true }
       }
       if (args.action === 'capabilities') {
@@ -3596,6 +4072,173 @@ export function apply(ctx, rawConfig) {
     output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
     async execute(args, exec) {
       return marketReadiness(gh, cfg, { owner: args.owner, repo: args.repo, dir: resolveDir(args.dir, exec) })
+    },
+  })
+
+  register({
+    name: 'gh_pull_detail',
+    description:
+      'Read one pull request with its per-file diff patches, review state and mergeability. Use it before reviewing or merging; the patches are plain unified diff text.',
+    parameters: {
+      type: 'object',
+      properties: {
+        owner: { type: 'string' },
+        name: { type: 'string' },
+        number: { type: 'integer', minimum: 1 },
+      },
+      required: ['owner', 'name', 'number'],
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
+    async execute(args) {
+      return gh.pullDetail(args.owner, args.name, args.number)
+    },
+  })
+
+  register({
+    name: 'gh_pull_comment',
+    description:
+      'Comment on a pull request. Pass path plus line for an inline review comment on the right side of the diff; omit them for a conversation comment.',
+    parameters: {
+      type: 'object',
+      properties: {
+        owner: { type: 'string' },
+        name: { type: 'string' },
+        number: { type: 'integer', minimum: 1 },
+        body: { type: 'string' },
+        path: { type: 'string', description: 'File path for an inline comment' },
+        line: { type: 'integer', minimum: 1, description: 'Line number in the new file, for an inline comment' },
+      },
+      required: ['owner', 'name', 'number', 'body'],
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
+    async execute(args) {
+      await requireWrite('pullWrite')
+      return audited('pull.comment', `${args.owner}/${args.name}#${args.number}`, () =>
+        gh.addPullComment(args.owner, args.name, args.number, args.body, args.path ? { path: args.path, number: args.line } : null),
+      )
+    },
+  })
+
+  register({
+    name: 'gh_pull_review',
+    description:
+      'Submit a pull request review: APPROVE, REQUEST_CHANGES (needs a reason) or COMMENT. Confirm with the user before approving or requesting changes when it is not their own request.',
+    parameters: {
+      type: 'object',
+      properties: {
+        owner: { type: 'string' },
+        name: { type: 'string' },
+        number: { type: 'integer', minimum: 1 },
+        event: { type: 'string', enum: ['APPROVE', 'REQUEST_CHANGES', 'COMMENT'] },
+        body: { type: 'string' },
+      },
+      required: ['owner', 'name', 'number', 'event'],
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
+    async execute(args) {
+      await requireWrite('pullWrite')
+      return audited('pull.review', `${args.owner}/${args.name}#${args.number} ${args.event}`, () =>
+        gh.submitReview(args.owner, args.name, args.number, args.event, args.body),
+      )
+    },
+  })
+
+  register({
+    name: 'gh_issue_update',
+    description:
+      'Update an issue or pull request: title, body, state (open/closed), labels, assignees, milestone. Only the fields you pass are changed.',
+    parameters: {
+      type: 'object',
+      properties: {
+        owner: { type: 'string' },
+        name: { type: 'string' },
+        number: { type: 'integer', minimum: 1 },
+        title: { type: 'string' },
+        body: { type: 'string' },
+        state: { type: 'string', enum: ['open', 'closed'] },
+        labels: { type: 'array', items: { type: 'string' } },
+        assignees: { type: 'array', items: { type: 'string' } },
+        milestone: { type: 'integer', description: 'Milestone number, or null to clear' },
+      },
+      required: ['owner', 'name', 'number'],
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
+    async execute(args) {
+      await requireWrite('issueWrite')
+      const patch = { ...args }
+      delete patch.owner
+      delete patch.name
+      delete patch.number
+      return audited('issue.update', `${args.owner}/${args.name}#${args.number}`, () =>
+        gh.updateIssue(args.owner, args.name, args.number, patch),
+      )
+    },
+  })
+
+  register({
+    name: 'gh_workflows',
+    description: 'List the repository workflows and their state, so a workflow can be dispatched by file name.',
+    parameters: {
+      type: 'object',
+      properties: { owner: { type: 'string' }, name: { type: 'string' } },
+      required: ['owner', 'name'],
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
+    async execute(args) {
+      return gh.listWorkflows(args.owner, args.name)
+    },
+  })
+
+  register({
+    name: 'gh_workflow_dispatch',
+    description:
+      'Manually trigger a workflow (workflow_dispatch) with optional inputs. Needs workflows: write and the workflow must declare workflow_dispatch. Confirm with the user first.',
+    parameters: {
+      type: 'object',
+      properties: {
+        owner: { type: 'string' },
+        name: { type: 'string' },
+        workflow: { type: 'string', description: 'Workflow file name (publish.yml) or id' },
+        ref: { type: 'string', description: 'Branch or tag, default main' },
+        inputs: { type: 'object', description: 'Inputs the workflow declares' },
+        confirm: { type: 'boolean', description: 'Must be true' },
+      },
+      required: ['owner', 'name', 'workflow', 'confirm'],
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
+    async execute(args) {
+      if (args.confirm !== true) throw new Error('触发 workflow 需要确认：传 confirm: true')
+      await requireWrite('workflowsWrite')
+      return audited('workflow.dispatch', `${args.owner}/${args.name}:${args.workflow}`, () =>
+        gh.dispatchNamedWorkflow(args.owner, args.name, args.workflow, args.ref, args.inputs),
+      )
+    },
+  })
+
+  register({
+    name: 'gh_actions_log',
+    description:
+      'Read the end of a workflow run log (the archive is unzipped and the step log tail is returned). Useful to explain why a run failed.',
+    parameters: {
+      type: 'object',
+      properties: {
+        owner: { type: 'string' },
+        name: { type: 'string' },
+        runId: { type: 'integer', minimum: 1 },
+        tailLines: { type: 'integer', minimum: 10, maximum: 2000, description: 'How many trailing lines, default 120' },
+      },
+      required: ['owner', 'name', 'runId'],
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'object' }, render: (args, value) => [{ type: 'text', text: String(value.tail || value.name || '') }] },
+    async execute(args) {
+      return gh.runLog(args.owner, args.name, args.runId, args.tailLines || 120)
     },
   })
 

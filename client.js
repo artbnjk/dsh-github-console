@@ -240,6 +240,11 @@ window.__ModuleLoader__.load({
       const [commitMessage, setCommitMessage] = useState('')
 
       const [inbox, setInbox] = useState({ issues: null, pulls: null, runs: null, errors: [] })
+      const [pullDetail, setPullDetail] = useState(null)
+      const [commentDraft, setCommentDraft] = useState('')
+      const [reviewNote, setReviewNote] = useState('')
+      const [inlineTarget, setInlineTarget] = useState('')
+      const [runLog, setRunLog] = useState(null)
 
       const [publishDir, setPublishDir] = useState('')
       const [report, setReport] = useState(null)
@@ -462,8 +467,78 @@ window.__ModuleLoader__.load({
         })
       }
 
-      const runPreflight = async (dirOverride) => {
-        const dir = dirOverride || publishDir
+      const repoRef = () => {
+        const [owner, name] = String(selectedRepo || targetRepoFull()).split('/')
+        if (!owner || !name) {
+          setError('先选一个仓库（仓库页或发布页填写 owner/repo）')
+          return null
+        }
+        return { owner, name }
+      }
+
+      const openPull = (number) => {
+        const ref = repoRef()
+        if (!ref) return
+        void run('pull', async () => {
+          const detail = await api('pull/detail', { ...ref, number })
+          setPullDetail(detail)
+          setCommentDraft('')
+          setReviewNote('')
+        })
+      }
+
+      const sendPullComment = (inline) => {
+        const ref = repoRef()
+        if (!ref || !pullDetail) return
+        const body = inline ? inlineTarget.trim() : commentDraft.trim()
+        if (!body) {
+          setError('评论内容不能为空')
+          return
+        }
+        void run('comment', async () => {
+          const payload = { ...ref, number: pullDetail.number, body }
+          if (inline) {
+            const [path, line] = inline.split('#')
+            payload.path = path
+            payload.line = Number(line)
+          }
+          await api('pull/comment', payload)
+          if (inline) setInlineTarget('')
+          else setCommentDraft('')
+          const detail = await api('pull/detail', { ...ref, number: pullDetail.number })
+          setPullDetail(detail)
+        })
+      }
+
+      const sendReview = (event) => {
+        const ref = repoRef()
+        if (!ref || !pullDetail) return
+        void run('review', async () => {
+          await api('pull/review', { ...ref, number: pullDetail.number, event, body: reviewNote.trim() })
+          setReviewNote('')
+          const detail = await api('pull/detail', { ...ref, number: pullDetail.number })
+          setPullDetail(detail)
+        })
+      }
+
+      const toggleIssue = (item) => {
+        const ref = repoRef()
+        if (!ref) return
+        void run('issue', async () => {
+          await api('issue/update', { ...ref, number: item.number, state: item.state === 'open' ? 'closed' : 'open' })
+          loadInbox()
+        })
+      }
+
+      const showLog = (runId) => {
+        const ref = repoRef()
+        if (!ref) return
+        void run('log', async () => {
+          setRunLog(await api('actions/log', { ...ref, runId, tailLines: 80 }))
+        })
+      }
+
+      const runPreflight = async (dirOverride) => {        const dir = dirOverride || publishDir
         if (!String(dir).trim()) {
           setError('先选一个插件目录：可以在上方「本地发现」里点体检，或在这里填绝对路径')
           return undefined
@@ -817,7 +892,7 @@ window.__ModuleLoader__.load({
               ),
               h('p', { style: S.notice }, `当前账号：${authAccount || '—'}${status && status.auth && status.auth.readOnly ? ' · 只读模式' : ''}`),
               h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', margin: '6px 0' } },
-                [['app', 'GitHub App'], ['pat', '个人访问令牌'], ['env', `环境变量（${status && status.connections ? status.connections.env.name : 'GITHUB_TOKEN'}）`]].map(([kind, label]) =>
+                [['app', 'GitHub App'], ['oauth', 'App 用户授权'], ['pat', '个人访问令牌'], ['env', `环境变量（${status && status.connections ? status.connections.env.name : 'GITHUB_TOKEN'}）`]].map(([kind, label]) =>
                   h('button', {
                     key: kind,
                     style: authKind === kind ? { ...S.primary, padding: '4px 12px', fontSize: 12 } : { ...S.button, padding: '4px 12px', fontSize: 12 },
@@ -840,6 +915,39 @@ window.__ModuleLoader__.load({
                   : null,
               ),
               h('p', { style: S.notice }, '令牌只写入 DSH 凭据服务，面板只显示末四位；环境变量方式不落盘。通知中心与代码搜索只有用户令牌能做，App 安装令牌做不到。'),
+              h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 4 } },
+                h('button', {
+                  style: S.button,
+                  disabled: authBusy === 'oauth',
+                  onClick: async () => {
+                    setAuthBusy('oauth')
+                    setAuthMessage('')
+                    try {
+                      const result = await api('auth/oauth/start', {})
+                      window.open(result.url, '_blank', 'noreferrer')
+                      setAuthMessage(
+                        result.callbackRegistered
+                          ? '已打开 GitHub 授权页：同意后回来点「刷新状态」，再选「App 用户授权」。'
+                          : `先在 App 设置里加这个回调地址再授权：${result.callbackUrl}`,
+                      )
+                    } catch (failure) {
+                      setAuthMessage(failure instanceof Error ? failure.message : String(failure))
+                    } finally {
+                      setAuthBusy('')
+                    }
+                  },
+                }, authBusy === 'oauth' ? '打开中…' : '授权 App 用户身份（拿通知与代码搜索）'),
+                status && status.connections && status.connections.oauth && status.connections.oauth.configured
+                  ? h('button', {
+                      style: S.danger,
+                      onClick: async () => {
+                        await api('auth/oauth/clear', {})
+                        setAuthMessage('已删除用户授权')
+                        await refreshStatus()
+                      },
+                    }, '撤销用户授权')
+                  : null,
+              ),
               authMessage ? h('p', { style: S.notice }, authMessage) : null,
               status && status.auth && status.auth.capabilities
                 ? h('div', { style: { marginTop: 6 } },
@@ -1027,6 +1135,7 @@ window.__ModuleLoader__.load({
                     h('span', { style: { ...S.meta, width: 46 } }, `#${item.number}`),
                     h('span', { style: S.name }, item.title),
                     h('span', { style: S.meta }, item.isPullRequest ? 'PR' : item.user),
+                    h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, disabled: busy === 'issue', onClick: () => toggleIssue(item) }, item.state === 'open' ? '关闭' : '重开'),
                   ),
                 ),
               )
@@ -1035,7 +1144,7 @@ window.__ModuleLoader__.load({
               ? h('div', { style: S.card },
                 h('strong', { style: { fontSize: 13 } }, `Pull requests (${inbox.pulls.returned})`),
                 inbox.pulls.items.map((item) =>
-                  h('div', { key: item.number, style: S.row },
+                  h('div', { key: item.number, style: { ...S.row, cursor: 'pointer' }, onClick: () => openPull(item.number) },
                     h('span', { style: { ...S.meta, width: 46 } }, `#${item.number}`),
                     h('span', { style: S.name }, item.title),
                     h('span', { style: S.meta }, `${item.head} → ${item.base}`),
@@ -1051,7 +1160,63 @@ window.__ModuleLoader__.load({
                     h('span', { style: S.name }, item.name),
                     h('span', { style: S.meta }, `${item.status}${item.conclusion ? ` / ${item.conclusion}` : ''}`),
                     h('span', { style: S.meta }, item.branch || ''),
+                    h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, disabled: busy === 'log', onClick: () => showLog(item.id) }, '日志'),
                   ),
+                ),
+              )
+              : null,
+            runLog
+              ? h('div', { style: S.card },
+                h('div', { style: { ...S.line, justifyContent: 'space-between' } },
+                  h('strong', { style: { fontSize: 13 } }, `日志 · ${runLog.name || runLog.runId}`),
+                  h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, onClick: () => setRunLog(null) }, '关闭'),
+                ),
+                h('pre', { style: S.pre }, runLog.tail),
+              )
+              : null,
+            pullDetail
+              ? h('div', { style: S.card },
+                h('div', { style: { ...S.line, justifyContent: 'space-between' } },
+                  h('strong', { style: { fontSize: 13 } }, `#${pullDetail.number} ${pullDetail.title}`),
+                  h('span', { style: S.badge(pullDetail.mergeableState === 'clean' || pullDetail.mergeable) }, `${pullDetail.state} · ${pullDetail.mergeableState || '?'}`),
+                ),
+                h('div', { style: S.line }, h('span', { style: S.label }, '分支'), h('span', { style: S.value }, `${pullDetail.head} → ${pullDetail.base}`)),
+                h('div', { style: S.line }, h('span', { style: S.label }, '变更'), h('span', { style: S.value }, `+${pullDetail.additions} / -${pullDetail.deletions} · ${pullDetail.changedFiles} 个文件`)),
+                pullDetail.body ? h('pre', { style: S.pre }, pullDetail.body) : null,
+                pullDetail.files.map((file) =>
+                  h('div', { key: file.path, style: { marginTop: 8 } },
+                    h('div', { style: { ...S.meta } }, `${file.path} · ${file.status} +${file.additions}/-${file.deletions} · 行内评论示例：`, h('code', null, `${file.path}#1`)),
+                    h('pre', { style: { ...S.pre, maxHeight: 220 } }, file.patch || '（二进制或过大，无 patch）'),
+                  ),
+                ),
+                h('div', { style: { display: 'flex', gap: 6, marginTop: 10, flexWrap: 'wrap' } },
+                  h('input', { style: { ...S.input, flex: 1, minWidth: 200 }, value: inlineTarget, placeholder: '行内评论：path#line，例如 src/index.js#42', onChange: (event) => setInlineTarget(event.target.value) }),
+                  h('button', { style: S.button, disabled: busy === 'comment', onClick: () => sendPullComment(true) }, '行内评论'),
+                ),
+                h('div', { style: { display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' } },
+                  h('input', { style: { ...S.input, flex: 1, minWidth: 200 }, value: commentDraft, placeholder: '会话评论', onChange: (event) => setCommentDraft(event.target.value) }),
+                  h('button', { style: S.button, disabled: busy === 'comment', onClick: () => sendPullComment(false) }, '发表评论'),
+                ),
+                h('div', { style: { display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' } },
+                  h('input', { style: { ...S.input, flex: 1, minWidth: 200 }, value: reviewNote, placeholder: 'review 说明（请求修改必填）', onChange: (event) => setReviewNote(event.target.value) }),
+                  h('button', { style: S.primary, disabled: busy === 'review', onClick: () => sendReview('APPROVE') }, '批准'),
+                  h('button', { style: S.button, disabled: busy === 'review', onClick: () => sendReview('REQUEST_CHANGES') }, '请求修改'),
+                  h('button', { style: S.button, disabled: busy === 'review', onClick: () => sendReview('COMMENT') }, '仅评论'),
+                ),
+                h('div', { style: { display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' } },
+                  h('button', {
+                    style: S.danger,
+                    disabled: busy === 'merge',
+                    onClick: () => {
+                      if (!window.confirm(`合并 #${pullDetail.number}（squash）？`)) return
+                      void run('merge', async () => {
+                        const ref = repoRef()
+                        await api('pull/merge', { ...ref, number: pullDetail.number, method: 'squash', confirm: true })
+                        await openPull(pullDetail.number)
+                      })
+                    },
+                  }, '合并（squash）'),
+                  h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, onClick: () => setPullDetail(null) }, '收起'),
                 ),
               )
               : null,
