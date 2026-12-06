@@ -7,7 +7,7 @@
     {
       "name": "dsh-github-console",
       "title": "GitHub 控制台",
-      "description": "在 DSH 侧栏里管理 GitHub 仓库、提交文件、看 Issue/PR/Actions；发布到 GitHub 并打包成 Release 附件分发（不需要 npm），自带市场索引、一键接入与 dshmarket 上架体检。",
+      "description": "在 DSH 侧栏里管理 GitHub：三种连接方式（App / 个人令牌 / 环境变量）、仓库读写、Issue/PR/Actions、插件发布与免 npm 分发。",
       "icon": "../icon.svg",
       "author": "artbnjk",
       "repository": {
@@ -25,12 +25,12 @@
       },
       "versions": [
         {
-          "version": "0.2.7",
-          "publishTimestamp": 1796535030,
+          "version": "0.3.0",
+          "publishTimestamp": 1796536374,
           "source": {
             "type": "git",
             "url": "https://github.com/artbnjk/dsh-github-console",
-            "commit": "b01181fa374e6543c31f044f5937f101fd78e433"
+            "commit": "398857ea77816591ec86826f72cdfd0a224169ed"
           },
           "engines": {
             "dsh": ">=0.2.1-rc.4"
