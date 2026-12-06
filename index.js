@@ -22,8 +22,10 @@ import https from 'node:https'
 import zlib from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import { promises as dnsPromises, Resolver } from 'node:dns'
+import { capabilityFor, isDeniedFile, isProtectedRemotePath, marketIndexDocument, unzipEntries } from './lib/pure.mjs'
+import { collectFiles } from './lib/collect.mjs'
 
-const PLUGIN_VERSION = '0.6.1'
+const PLUGIN_VERSION = '0.6.2'
 const APP_CRED = 'github-console/app'
 const INSTALL_CRED = 'github-console/install'
 const BRIDGE_CRED = 'github-console/bridge'
@@ -51,34 +53,6 @@ for (const key of [APP_CRED, INSTALL_CRED, BRIDGE_CRED, INDEX_CRED, PAT_CRED, AU
 
 // Only machine-local or VCS internals are skipped: a bundle's runtime entry can
 // legitimately live in lib/ or dist/, so those must be published.
-const SKIP_DIRS = new Set(['node_modules', '.git', '.pnpm-store', '.cache', '.turbo'])
-// Files that must never be published by default, matched by name so the check
-// does not depend on the file's content format.
-const DENY_FILE_PATTERNS = [
-  /^\.env(\..+)?$/i,
-  /^\.npmrc$/i,
-  /^\.netrc$/i,
-  /^\.aws$/i,
-  /\.(pem|key|p12|pfx|jks|keystore|ppk)$/i,
-  /^id_(rsa|dsa|ecdsa|ed25519)(\.pub)?$/i,
-  /^credentials(\.json)?$/i,
-  /^\.?secrets?(\..+)?$/i,
-]
-
-function isDeniedFile(filePath) {
-  const name = String(filePath).split('/').pop()
-  return DENY_FILE_PATTERNS.some((pattern) => pattern.test(name) || pattern.test(filePath))
-}
-
-/**
- * Files this plugin writes straight to the repository (the npm workflow, the
- * market index) are never in the local directory, so a delete-sync pass must
- * leave them alone — and a user's own workflows are not ours to remove either.
- */
-function isProtectedRemotePath(filePath) {
-  const text = String(filePath)
-  return text.startsWith('.github/workflows/') || text === '.github/dependabot.yml'
-}
 const SECRET_PATTERNS = [
   ['GitHub token', /\b(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})\b/],
   ['private key', /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
@@ -243,10 +217,23 @@ function auditPath() {
   return path.join(home, 'storages', 'dsh-github-console', 'audit.ndjson')
 }
 
+const AUDIT_ROTATE_BYTES = 2 * 1024 * 1024
+
+async function rotateAuditIfNeeded(target) {
+  const stat = await fs.stat(target).catch(() => null)
+  if (!stat || stat.size < AUDIT_ROTATE_BYTES) return
+  // Keep exactly one previous file: the trail runs for years, the disk does not.
+  await fs.rename(target, `${target}.1`).catch(async () => {
+    await fs.rm(`${target}.1`, { force: true }).catch(() => {})
+    await fs.rename(target, `${target}.1`).catch(() => {})
+  })
+}
+
 async function appendAudit(entry) {
   try {
     const target = auditPath()
     await fs.mkdir(path.dirname(target), { recursive: true })
+    await rotateAuditIfNeeded(target)
     await fs.appendFile(target, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`, 'utf8')
   } catch {
     /* auditing never breaks an action */
@@ -828,16 +815,6 @@ function createGithub(ctx, cfg, transport) {
     return `${signingInput}.${signature}`
   }
 
-  /** Which capability a write to this path needs; coarse but conservative. */
-  function capabilityFor(pathname, method) {
-    if (method === 'GET' || method === 'HEAD') return ''
-    if (/\/actions\/workflows\/[^/]+\/dispatches|\/actions\/runs\/[^/]+\/rerun/.test(pathname)) return 'workflowsWrite'
-    if (/\/actions\//.test(pathname)) return 'actionsWrite'
-    if (/\/issues(\/|$)/.test(pathname)) return 'issueWrite'
-    if (/\/pulls(\/|$)/.test(pathname)) return 'pullWrite'
-    if (/\/topics/.test(pathname)) return 'adminWrite'
-    return 'repoWrite'
-  }
 
   async function call(pathname, options = {}) {
     const { method = 'GET', body, auth = 'auto', headers = {}, rawBody = false } = options
@@ -1115,6 +1092,7 @@ function createGithub(ctx, cfg, transport) {
   }
 
   let authCache = null
+  let rateLimitCache = null
 
   /** The App's own OAuth callback must be registered before the authorize step. */
   async function ensureOAuthCallback(origin) {
@@ -1526,8 +1504,33 @@ function createGithub(ctx, cfg, transport) {
     const patToken = await readPat().catch(() => '')
     const oauthState = await readRecord(OAUTH_CRED).catch(() => undefined)
     const envToken = process.env[cfg.patEnvName] || ''
+    // Real rate-limit headroom, so a panel user can see the wall before hitting it.
+    let limits = null
+    try {
+      const now = Date.now()
+      if (!rateLimitCache || now - rateLimitCache.at > 60000) {
+        const json = await call('/rate_limit')
+        rateLimitCache = { at: now, value: json }
+      }
+      const resources = (rateLimitCache.value && rateLimitCache.value.resources) || {}
+      limits = Object.fromEntries(
+        ['core', 'search', 'graphql']
+          .filter((key) => resources[key])
+          .map((key) => [
+            key,
+            {
+              limit: resources[key].limit,
+              remaining: resources[key].remaining,
+              resetAt: resources[key].reset ? new Date(resources[key].reset * 1000).toISOString() : null,
+            },
+          ]),
+      )
+    } catch {
+      limits = null
+    }
     const base = {
       version: PLUGIN_VERSION,
+      limits,
       apiBase: cfg.baseUrl,
       configured: Boolean(app),
       app: app
@@ -2097,62 +2100,6 @@ async function exists(target) {
   }
 }
 
-async function collectFiles(root, budget) {
-  const files = []
-  const denied = []
-  let total = 0
-  let skipped = 0
-  let truncated = false
-  async function walk(dir) {
-    let entries = []
-    try {
-      entries = await fs.readdir(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
-    entries.sort((a, b) => a.name.localeCompare(b.name))
-    for (const entry of entries) {
-      if (files.length >= 300) {
-        // Stop scanning and say so, instead of silently dropping the rest.
-        truncated = true
-        return
-      }
-      const full = path.join(dir, entry.name)
-      if (entry.isDirectory()) {
-        if (SKIP_DIRS.has(entry.name)) continue
-        await walk(full)
-        continue
-      }
-      if (!entry.isFile()) continue
-      const relative = path.relative(root, full).split(path.sep).join('/')
-      // Credential-bearing files are refused by name before any content scan.
-      if (isDeniedFile(relative)) {
-        denied.push(relative)
-        continue
-      }
-      const stat = await fs.stat(full).catch(() => null)
-      if (!stat) continue
-      if (stat.size > 1024 * 1024) {
-        skipped += 1
-        continue
-      }
-      if (total + stat.size > budget) {
-        skipped += 1
-        continue
-      }
-      const content = await fs.readFile(full)
-      total += content.length
-      files.push({
-        path: relative,
-        content,
-        // Preserve the executable bit so bin/*.sh survive the round trip.
-        mode: stat.mode & 0o111 ? '100755' : '100644',
-      })
-    }
-  }
-  await walk(root)
-  return { files, total, skipped, denied, truncated }
-}
 
 function findSecrets(files) {
   const hits = []
@@ -2434,7 +2381,26 @@ async function pushFiles(gh, owner, name, branch, files, message) {
         body: { ref: `refs/heads/${branch}`, sha: commit.sha },
       })
     }
-    return { commit: commit.sha, files: files.length, branch, firstCommit: bootstrapped, deleted }
+    // Read the committed tree back: GitHub is the source of truth for modes, and
+    // this catches an executable file that silently landed as 100644.
+    let modeChecked = 0
+    let modeMismatch = 0
+    const executables = new Set(files.filter((file) => file.mode === '100755').map((file) => file.path))
+    if (executables.size) {
+      const committed = await gh.call(`${repo}/git/trees/${commit.sha}?recursive=1`).catch(() => null)
+      const remoteModes = new Map(
+        committed && Array.isArray(committed.tree)
+          ? committed.tree.filter((item) => item.type === 'blob').map((item) => [item.path, item.mode])
+          : [],
+      )
+      for (const filePath of executables) {
+        const mode = remoteModes.get(filePath)
+        if (!mode) continue
+        modeChecked += 1
+        if (mode !== '100755') modeMismatch += 1
+      }
+    }
+    return { commit: commit.sha, files: files.length, branch, firstCommit: bootstrapped, deleted, modeChecked, modeMismatch }
   } catch (error) {
     // Naming the failed stage turns "Git Repository is empty." into something
     // actionable instead of a single opaque message.
@@ -2658,6 +2624,25 @@ async function marketReadiness(gh, cfg, { owner, repo, dir }) {
     )
   }
 
+  // Direct pushes fail on a protected branch, so say it before the user tries.
+  const protection = await gh
+    .call(`${repoPath}/branches/${encodeURIComponent(cfg.publishBranch)}/protection`)
+    .then((body) => ({ protected: true, body }))
+    .catch((error) => (error && error.status === 404 ? { protected: false } : { protected: null, error: errorMessage(error) }))
+  if (protection.protected === true) {
+    const reviews = protection.body && protection.body.required_pull_request_reviews
+    add(
+      'branch-protection',
+      'warn',
+      `${cfg.publishBranch} 启用了分支保护`,
+      `需要 PR 或评审${reviews ? '（至少 ' + (reviews.required_approving_review_count || 1) + ' 个批准）' : ''}；直接推送会被拒，请先放开或改用 PR 流程`,
+    )
+  } else if (protection.protected === false) {
+    add('branch-protection', 'pass', `${cfg.publishBranch} 未启用分支保护`, '可以直接推送')
+  } else {
+    add('branch-protection', 'info', '读不到分支保护状态', protection.error || '')
+  }
+
   const iconCandidates = ['assets/icon-512.png', 'assets/icon-180.png', 'icon.png', 'assets/icon.png']
   let iconPath = ''
   for (const candidate of iconCandidates) {
@@ -2781,80 +2766,6 @@ async function waitForWorkflowRun(gh, owner, repo, workflowFile, sinceMs, timeou
   return last ? { ...last, status: 'timeout' } : { status: 'unknown', url: null }
 }
 
-function marketIndexDocument({ pkg, owner, repo, commit, entryTitle, entryDescription, iconPath, previous, entries }) {
-  const repositoryUrl = `https://github.com/${owner}/${repo}`
-  const relativeIcon = iconPath ? `../${String(iconPath).replace(/^\.\//, '')}` : '../icon.svg'
-  const engines =
-    pkg.engines && typeof pkg.engines.dsh === 'string' && pkg.engines.dsh.trim() && !pkg.engines.dsh.startsWith('workspace:')
-      ? { dsh: pkg.engines.dsh.trim() }
-      : {}
-  // Keep the timestamp stable for a version that is already indexed, so a
-  // re-generated index does not look like a new release.
-  const previousVersion =
-    previous && Array.isArray(previous.plugins)
-      ? previous.plugins.find((item) => item && item.name === pkg.name)
-      : undefined
-  const previousTimestamp =
-    previousVersion && Array.isArray(previousVersion.versions)
-      ? (previousVersion.versions.find((item) => item && item.version === pkg.version) || {}).publishTimestamp
-      : undefined
-  const plugin = {
-    name: pkg.name,
-    title: entryTitle || pkg.name,
-    description: entryDescription || pkg.description || pkg.name,
-    icon: relativeIcon,
-    author: owner,
-    repository: { url: repositoryUrl },
-    metadata: {
-      keywords: Array.isArray(pkg.keywords) ? pkg.keywords.filter((item) => typeof item === 'string').slice(0, 20) : [],
-    },
-    versions: [
-      {
-        version: pkg.version,
-        publishTimestamp: Number.isInteger(previousTimestamp) ? previousTimestamp : Math.floor(Date.now() / 1000),
-        source: { type: 'git', url: repositoryUrl, commit },
-        engines,
-      },
-    ],
-  }
-  if (pkg.homepage && /^https?:\/\//.test(pkg.homepage)) plugin.homepage = pkg.homepage
-  // Optional extra entries let one repository index several installable plugins.
-  const extra = Array.isArray(entries)
-    ? entries
-        .filter((item) => item && typeof item.name === 'string' && item.name)
-        .map((item) => ({
-          name: item.name,
-          title: item.title || item.name,
-          description: item.description || item.name,
-          icon: item.icon ? `../${String(item.icon).replace(/^\.\//, '')}` : relativeIcon,
-          author: owner,
-          repository: { url: repositoryUrl },
-          metadata: { keywords: [] },
-          versions: [
-            {
-              version: item.version || pkg.version,
-              publishTimestamp: Number.isInteger(item.publishTimestamp)
-                ? item.publishTimestamp
-                : Math.floor(Date.now() / 1000),
-              source: {
-                type: 'git',
-                url: repositoryUrl,
-                commit: item.commit || commit,
-                ...(item.path ? { path: item.path } : {}),
-              },
-              engines,
-            },
-          ],
-        }))
-    : []
-  return {
-    format: 1,
-    title: `${owner} DSH plugin index`,
-    description: 'Self-hosted DSH plugin index generated by the GitHub console.',
-    metadata: {},
-    plugins: [plugin, ...extra],
-  }
-}
 
 async function readLocalPackage(dir) {
   // Strip a UTF-8 BOM: several Windows editors write one and JSON.parse rejects it.
@@ -2939,70 +2850,6 @@ async function npmPublishState(gh, cfg, { owner, repo, dir }) {
   }
 }
 
-function unzipEntries(buffer) {
-  // GitHub log archives use data descriptors, so sizes come from the central
-  // directory rather than the local header. Minimal deflate-only reader.
-  const entries = []
-  let eocd = -1
-  for (let i = buffer.length - 22; i >= Math.max(0, buffer.length - 70000); i--) {
-    if (buffer.readUInt32LE(i) === 0x06054b50) {
-      eocd = i
-      break
-    }
-  }
-  const read = (offset, nameLength, extraLength) => {
-    const method = buffer.readUInt16LE(offset + 10)
-    const compressed = buffer.readUInt32LE(offset + 20)
-    const name = buffer.subarray(offset + 46, offset + 46 + nameLength).toString('utf8')
-    const localOffset = buffer.readUInt32LE(offset + 42)
-    const localNameLength = buffer.readUInt16LE(localOffset + 26)
-    const localExtraLength = buffer.readUInt16LE(localOffset + 28)
-    const dataStart = localOffset + 30 + localNameLength + localExtraLength
-    const data = buffer.subarray(dataStart, dataStart + compressed)
-    let text = ''
-    try {
-      text = method === 0 ? data.toString('utf8') : zlib.inflateRawSync(data).toString('utf8')
-    } catch {
-      text = ''
-    }
-    entries.push({ name, text })
-    void extraLength
-  }
-  if (eocd >= 0) {
-    const count = buffer.readUInt16LE(eocd + 10)
-    let offset = buffer.readUInt32LE(eocd + 16)
-    for (let index = 0; index < count; index++) {
-      if (buffer.readUInt32LE(offset) !== 0x02014b50) break
-      const nameLength = buffer.readUInt16LE(offset + 28)
-      const extraLength = buffer.readUInt16LE(offset + 30)
-      const commentLength = buffer.readUInt16LE(offset + 32)
-      read(offset, nameLength, extraLength)
-      offset += 46 + nameLength + extraLength + commentLength
-    }
-    if (entries.length) return entries
-  }
-  // Fallback: walk local headers (works when sizes are present).
-  let offset = 0
-  while (offset + 30 <= buffer.length) {
-    if (buffer.readUInt32LE(offset) !== 0x04034b50) break
-    const method = buffer.readUInt16LE(offset + 8)
-    const compressed = buffer.readUInt32LE(offset + 18)
-    const nameLength = buffer.readUInt16LE(offset + 26)
-    const extraLength = buffer.readUInt16LE(offset + 28)
-    const name = buffer.subarray(offset + 30, offset + 30 + nameLength).toString('utf8')
-    const dataStart = offset + 30 + nameLength + extraLength
-    const data = buffer.subarray(dataStart, dataStart + compressed)
-    let text = ''
-    try {
-      text = method === 0 ? data.toString('utf8') : zlib.inflateRawSync(data).toString('utf8')
-    } catch {
-      text = ''
-    }
-    entries.push({ name, text })
-    offset = dataStart + compressed
-  }
-  return entries
-}
 
 /** Set once by apply(): every outbound JSON request shares the same routing. */
 let sharedTransport = null
@@ -3213,6 +3060,9 @@ async function runPublish({ job, gh, cfg, dir, owner, repo, version, notes, opts
     step(job, 'push').detail =
       `${pushed.files} 个文件 → ${branch} @ ${pushed.commit.slice(0, 7)}` +
       (pushed.deleted ? `，删除远端 ${pushed.deleted} 个过期文件` : '') +
+      (pushed.modeChecked
+        ? `，执行位已校验 ${pushed.modeChecked} 个${pushed.modeMismatch ? `（其中 ${pushed.modeMismatch} 个仍是 100644）` : ''}`
+        : '') +
       (pushed.firstCommit ? '（仓库原本为空，这是首个提交）' : '')
     job.commit = pushed.commit
   } catch (error) {

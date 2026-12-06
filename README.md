@@ -108,14 +108,19 @@ manifest 的三步必须在 **1 小时**内完成，`state` 一次性、5 分钟
 
 发布步骤（全部通过 GitHub REST 完成，不需要本机 git，也不执行任何 `npm install` / `prepare` / `postinstall`）：
 
-1. **体检** —— `package.json`、`dsh.bundle.patch`、入口文件、README/LICENSE/.gitignore、疑似密钥正则、本机绝对路径、npm 同名同版本
+1. **体检** —— `package.json`（容忍 BOM）、`dsh.bundle.patch`、入口文件、README/LICENSE/.gitignore、疑似密钥正则、本机绝对路径、npm 同名同版本、**敏感文件名拦截**（`.env*`、`.npmrc`、`*.pem/key/p12` 等直接 block）、**分支保护探测**
 2. **仓库** —— 确认仓库可访问（不存在时给出 `github.com/new?name=…` 链接）
-3. **推送** —— 收集目录内文件（跳过 `node_modules`、`.git`），经 blobs → tree → commit → ref 提交到目标分支
-4. **topic** —— 读出原有 topics，与配置里的 `topic`（默认 `dsh-plugin`）并集后整体写回（该接口是全量替换，不会清掉你已有的 topic，也不会额外加别的 topic）
+3. **推送** —— 收集目录内文件（跳过 `node_modules`、`.git`），经 blobs → tree → commit → ref 提交到目标分支：
+   - **删除同步**：远端有、本地没有的文件会被删除，但 `.github/workflows/*` 与 `.github/dependabot.yml` 属受保护路径，永不删除
+   - **执行位**：本地可执行文件按 `100755` 提交，其余 `100644`；提交后回读 tree 校验，结果写进推送步骤详情
+   - **文件数上限 300**：达到上限即 block（不再静默截断），超大文件会计入「跳过」并在详情里显示
+4. **topic** —— 读出原有 topics，与配置里的 `topic`（默认 `dsh-plugin`）并集后整体写回；需要 `Administration: write`，没有权限时跳过而不是让发布失败
 5. **Release** —— `v<version>`；已存在则跳过并提示
 6. **市场探测** —— npm、仓库 topic、Release tag、`config.marketIndexUrls` 里的每个索引
 
 探测失败记作 `unknown`，不会写成「未收录」——收录通常滞后 1–2 天。
+
+npm 与市场索引的探测走的是插件自己的传输层（同一个代理 / 公共 DNS / CA 设置），不会绕过你的网络配置。
 
 ## 配置（`cordis.patch.yml` 的 config）
 
@@ -149,12 +154,26 @@ manifest 的三步必须在 **1 小时**内完成，`state` 一次性、5 分钟
 - 只处理单个 installation；多账号需在面板里切换。
 - 合并 PR / 重跑 CI 需要显式 `confirm: true`；它们不会走宿主的审批弹窗。
 - 体检只做静态读取：命中的密钥会阻断发布并给出行号。
+- 写请求（`POST/PATCH/DELETE`）**不自动重试**：超时后可能已经在服务端生效，重发会重复建 Issue/评论；读请求与 `PUT`（contents API 用 `sha` 做乐观锁）才重试。
+- 推送后的执行位校验只能读回 GitHub 侧结果；本机是 Windows 时本地 `chmod` 语义受限，执行位规则的单元测试因此只在 Linux CI 上真跑。
+
+## 测试与一致性
+
+```bash
+node scripts/check.mjs   # 工具数/版本/README/locale 一致性 + 安全标记存在性
+node --test test/        # 纯函数与目录收集规则（CI 上跑，Linux 才检查执行位）
+```
+
+`test/pure.test.mjs` 覆盖：敏感文件名拦截、受保护路径、写操作能力映射、市场索引文档（单/多条目、时间戳稳定）、ZIP 解析（含 GitHub 日志那种「数据描述符导致本地头长度为 0」的回归用例）；`test/collect.test.mjs` 覆盖：拒绝敏感文件、300 上限标记 `truncated`、超大文件计入 `skipped`、执行位映射。
 
 ## 安全
 
 - 私钥、安装令牌、桥令牌只在 Host 侧；面板用同源 `/github-console/api/*` + `Authorization: Bearer`，无令牌返回 401。
 - 回调与 setup 路由只在本机 webServer 上注册，不额外开端口。
 - 所有对外错误信息不含凭据原文。
+- **单一写闸门**：`readOnly` 与能力校验都在 `gh.call()` 里，工具与面板路由共用，无法绕过；每个写请求（成功或被拒）都写审计。
+- **审计轮转**：`audit.ndjson` 超过 2 MB 时改名为 `audit.ndjson.1`（只保留上一份），长期运行不会撑爆磁盘。
+- **限流可见**：面板状态页显示 core / search / graphql 的剩余额度与重置时间（每分钟最多读一次）。
 
 ## License
 
