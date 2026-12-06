@@ -6,9 +6,9 @@
   "plugins": [
     {
       "name": "dsh-github-console",
-      "title": "GitHub 控制台",
-      "description": "DSH 侧栏里的 GitHub 控制台：五种连接（App / 设备码 / 回调式 OAuth / 个人令牌 / 环境变量）、PR 逐行评审与行内评论、Issue、Actions 日志与触发、通知与代码搜索、提交历史与 compare、插件发布（GitHub + npm 可信发布 + 免 npm 分发）。",
-      "icon": "../icon.svg",
+      "title": "dsh-github-console",
+      "description": "GitHub console for DeepSeek Harness: GitHub App sign-in, repository browsing, issues/pulls/CI, plugin publishing with market checks, npm release via GitHub Actions, and a self-hosted market index",
+      "icon": "../assets/icon-512.png",
       "author": "artbnjk",
       "repository": {
         "url": "https://github.com/artbnjk/dsh-github-console"
@@ -25,12 +25,12 @@
       },
       "versions": [
         {
-          "version": "0.5.0",
-          "publishTimestamp": 1796540007,
+          "version": "0.6.0",
+          "publishTimestamp": 1796572518,
           "source": {
             "type": "git",
             "url": "https://github.com/artbnjk/dsh-github-console",
-            "commit": "f653f423e4ded61371adbf4b7c4e70207bf41145"
+            "commit": "a830cbf5cf6f7809f5b7c53de9b1f3751de6069e"
           },
           "engines": {
             "dsh": ">=0.2.1-rc.4"
