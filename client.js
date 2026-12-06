@@ -5,6 +5,80 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     const { useState, useEffect, useRef, useCallback, useMemo } = React
 
+    /* ---- localization ---------------------------------------------------
+     * Source text is the key, so a missing dictionary degrades to readable
+     * Chinese instead of blank labels. The dictionary itself lives in
+     * locale/panel-en.json and is served by the Host half, which keeps this
+     * file free of a second copy of every string.
+     */
+    const LOCALE_NS = 'dsh-github-console'
+    const LOCALE_DICT_URL = '/github-console/locale/panel-en.json'
+    let translate = (key) => key
+    let localeRevision = 0
+    const localeListeners = new Set()
+
+    function tf(text, ...values) {
+      return String(text).replace(/\{(\d+)\}/g, (match, index) => {
+        const value = values[Number(index)]
+        return value === undefined || value === null ? '' : String(value)
+      })
+    }
+
+    function t(key) {
+      return translate(key)
+    }
+
+    function installLocale(ctx) {
+      const service = ctx && ctx.locale
+      if (!service || typeof service.register !== 'function' || typeof service.bind !== 'function') {
+        return () => {}
+      }
+      try {
+        translate = service.bind(LOCALE_NS)
+      } catch {
+        translate = (key) => key
+      }
+      const register = (dict) => {
+        try {
+          service.register(LOCALE_NS, 'en', dict)
+        } catch {
+          try {
+            service.register(LOCALE_NS, { zh: {}, en: dict })
+          } catch {
+            /* keep the Chinese fallback */
+          }
+        }
+        translate = service.bind(LOCALE_NS)
+      }
+      if (typeof fetch === 'function') {
+        fetch(LOCALE_DICT_URL)
+          .then((response) => (response && response.ok ? response.json() : null))
+          .then((dict) => {
+            if (dict && typeof dict === 'object') register(dict)
+          })
+          .catch(() => {})
+      }
+      if (typeof service.subscribe !== 'function') return () => {}
+      const bump = () => {
+        localeRevision += 1
+        for (const listener of localeListeners) listener()
+      }
+      const unsubscribe = service.subscribe(bump)
+      return typeof unsubscribe === 'function' ? unsubscribe : () => {}
+    }
+
+    /** Re-render slot content when the user switches language. */
+    function useLocale() {
+      return React.useSyncExternalStore(
+        (listener) => {
+          localeListeners.add(listener)
+          return () => localeListeners.delete(listener)
+        },
+        () => localeRevision,
+        () => localeRevision,
+      )
+    }
+
     function readBridge() {
       return typeof window === 'undefined' ? undefined : window.__DGH_BRIDGE__
     }
@@ -30,13 +104,13 @@ window.__ModuleLoader__.load({
     }
 
     const CODE_HINT = {
-      AUTH_MISSING: '还没有可用的 GitHub App 或 installation',
-      AUTH_EXPIRED: '凭据已失效，需要重新注册或安装 App',
-      SCOPE_DENIED: 'App 权限不足，到 GitHub 的 App 设置里补授权',
-      RATE_LIMITED: '触发 GitHub 限流，稍后再试',
-      NOT_FOUND: '仓库或文件不存在，或未授权给当前 App',
-      REF_CONFLICT: '远端文件已被修改，请重新读取后再提交',
-      INVALID: 'GitHub 拒绝了这次请求（参数或状态不合法）',
+      AUTH_MISSING: t('还没有可用的 GitHub App 或 installation'),
+      AUTH_EXPIRED: t('凭据已失效，需要重新注册或安装 App'),
+      SCOPE_DENIED: t('App 权限不足，到 GitHub 的 App 设置里补授权'),
+      RATE_LIMITED: t('触发 GitHub 限流，稍后再试'),
+      NOT_FOUND: t('仓库或文件不存在，或未授权给当前 App'),
+      REF_CONFLICT: t('远端文件已被修改，请重新读取后再提交'),
+      INVALID: t('GitHub 拒绝了这次请求（参数或状态不合法）'),
     }
 
     function makeApi(bridge) {
@@ -142,11 +216,11 @@ window.__ModuleLoader__.load({
     }
 
     const LEVEL_MARK = { pass: '✓', warn: '!', block: '✕', info: '·' }
-    const PROBE_STATE = { listed: '已收录', absent: '未收录', unknown: '未知' }
+    const PROBE_STATE = { listed: t('已收录'), absent: t('未收录'), unknown: t('未知') }
     const NPM_PHASE = {
-      'needs-first-publish': '第一步：先在 npm 上发一次',
-      'needs-workflow': '第二步：生成发布 workflow',
-      ready: '已就绪：可以走 OIDC 自动发布',
+      'needs-first-publish': t('第一步：先在 npm 上发一次'),
+      'needs-workflow': t('第二步：生成发布 workflow'),
+      ready: t('已就绪：可以走 OIDC 自动发布'),
     }
 
     // Selecting the text is the fallback when the clipboard API is blocked.
@@ -171,7 +245,7 @@ window.__ModuleLoader__.load({
               }
             },
           },
-          copied ? '已复制' : '复制',
+          copied ? '已复制' : t('复制'),
         ),
       )
     }
@@ -182,7 +256,7 @@ window.__ModuleLoader__.load({
         'div',
         { style: S.card },
         h('div', { style: { ...S.line, justifyContent: 'space-between' } },
-          h('strong', { style: { fontSize: 13 } }, report.ready ? '体检通过，可以发布' : '体检有阻断项'),
+          h('strong', { style: { fontSize: 13 } }, report.ready ? '体检通过，可以发布' : t('体检有阻断项')),
           h('span', { style: S.meta, maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, report.dir),
         ),
         report.checks.map((check) =>
@@ -204,7 +278,7 @@ window.__ModuleLoader__.load({
         'div',
         { style: S.card },
         h('div', { style: { ...S.line, justifyContent: 'space-between' } },
-          h('strong', { style: { fontSize: 13 } }, job.finishedAt ? (job.ok ? '发布完成' : '发布未完成') : '发布进行中'),
+          h('strong', { style: { fontSize: 13 } }, job.finishedAt ? (job.ok ? '发布完成' : t('发布未完成')) : t('发布进行中')),
           h('span', { style: S.meta }, job.createdAt ? new Date(job.createdAt).toLocaleTimeString() : ''),
         ),
         job.steps.map((item) =>
@@ -217,12 +291,13 @@ window.__ModuleLoader__.load({
           ),
         ),
         job.releaseUrl
-          ? h('a', { href: job.releaseUrl, target: '_blank', rel: 'noreferrer', style: { fontSize: 12, color: 'var(--dsw-alias-brand-primary)' } }, '打开 Release')
+          ? h('a', { href: job.releaseUrl, target: '_blank', rel: 'noreferrer', style: { fontSize: 12, color: 'var(--dsw-alias-brand-primary)' } }, t('打开 Release'))
           : null,
       )
     }
 
     function Console() {
+      useLocale()
       const bridge = useBridge()
       const api = useMemo(() => (bridge ? makeApi(bridge) : null), [bridge])
       const [tab, setTab] = useState('status')
@@ -319,7 +394,7 @@ window.__ModuleLoader__.load({
           const data = await runSilent(() => api('discover'))
           if (cancelled) return
           if (!data) {
-            setDiscoverError('扫描失败：Host 没有返回结果。可以在卡片里手填一个父目录再试。')
+            setDiscoverError(t('扫描失败：Host 没有返回结果。可以在卡片里手填一个父目录再试。'))
             return
           }
           setDiscovered(data)
@@ -348,8 +423,8 @@ window.__ModuleLoader__.load({
 
       if (!api) {
         return h('div', { style: S.inner },
-          h('h2', { style: S.title }, 'GitHub 控制台'),
-          h('p', { style: S.error }, '面板桥未注入：刷新页面（Ctrl+R）。若仍然如此，插件 Host 未激活或 webServer 未就绪。'),
+          h('h2', { style: S.title }, t('GitHub 控制台')),
+          h('p', { style: S.error }, t('面板桥未注入：刷新页面（Ctrl+R）。若仍然如此，插件 Host 未激活或 webServer 未就绪。')),
         )
       }
       const loadRepos = () => run('repos', async () => {
@@ -423,7 +498,7 @@ window.__ModuleLoader__.load({
         setDiscoverError('')
         const data = await runSilent(() => api('discover', { root: typeof root === 'string' ? root.trim() : '' }))
         if (!data) {
-          setDiscoverError('扫描失败：Host 没有返回结果。换一个父目录再试，或直接在「发布」页填插件目录。')
+          setDiscoverError(t('扫描失败：Host 没有返回结果。换一个父目录再试，或直接在「发布」页填插件目录。'))
           return
         }
         setDiscovered(data)
@@ -450,7 +525,7 @@ window.__ModuleLoader__.load({
       const loadInbox = () => {
         const [owner, name] = String(selectedRepo || targetRepoFull()).split('/')
         if (!owner || !name) {
-          setError('先选一个仓库')
+          setError(t('先选一个仓库'))
           return
         }
         void run('inbox', async () => {
@@ -475,7 +550,7 @@ window.__ModuleLoader__.load({
       const repoRef = () => {
         const [owner, name] = String(selectedRepo || targetRepoFull()).split('/')
         if (!owner || !name) {
-          setError('先选一个仓库（仓库页或发布页填写 owner/repo）')
+          setError(t('先选一个仓库（仓库页或发布页填写 owner/repo）'))
           return null
         }
         return { owner, name }
@@ -497,7 +572,7 @@ window.__ModuleLoader__.load({
         if (!ref || !pullDetail) return
         const body = inline ? inlineTarget.trim() : commentDraft.trim()
         if (!body) {
-          setError('评论内容不能为空')
+          setError(t('评论内容不能为空'))
           return
         }
         void run('comment', async () => {
@@ -528,7 +603,7 @@ window.__ModuleLoader__.load({
 
       const runCodeSearch = () => {
         if (!searchQuery.trim()) {
-          setError('先输入搜索词')
+          setError(t('先输入搜索词'))
           return
         }
         const ref = repoRef()
@@ -576,7 +651,7 @@ window.__ModuleLoader__.load({
 
       const runPreflight = async (dirOverride) => {        const dir = dirOverride || publishDir
         if (!String(dir).trim()) {
-          setError('先选一个插件目录：可以在上方「本地发现」里点体检，或在这里填绝对路径')
+          setError(t('先选一个插件目录：可以在上方「本地发现」里点体检，或在这里填绝对路径'))
           return undefined
         }
         setPreflightingDir(dir)
@@ -601,15 +676,15 @@ window.__ModuleLoader__.load({
         const owner = status && status.installation ? status.installation.account : ''
         const repo = String(repoTarget).trim()
         if (!String(publishDir).trim()) {
-          setError('还没有选插件目录：先在「本地发现」里点一个，或填写目录路径')
+          setError(t('还没有选插件目录：先在「本地发现」里点一个，或填写目录路径'))
           return
         }
         if (!owner) {
-          setError('还没有连接 GitHub 账号：先完成第 2 步')
+          setError(t('还没有连接 GitHub 账号：先完成第 2 步'))
           return
         }
         if (!repo) {
-          setError('还需要一个仓库名（默认取 package.json 的名字）')
+          setError(t('还需要一个仓库名（默认取 package.json 的名字）'))
           return
         }
         void run('publish', async () => {
@@ -631,7 +706,7 @@ window.__ModuleLoader__.load({
             if (next.finishedAt) return next
             await new Promise((resolve) => setTimeout(resolve, 1000))
           }
-          setError('发布轮询超过 120 秒仍未结束：任务仍在 Host 侧运行，可稍后重新发布同一版本（已完成步骤会跳过）')
+          setError(t('发布轮询超过 120 秒仍未结束：任务仍在 Host 侧运行，可稍后重新发布同一版本（已完成步骤会跳过）'))
           return undefined
         })
       }
@@ -649,14 +724,14 @@ window.__ModuleLoader__.load({
         const owner = targetOwner
         const repo = String(repoTarget).trim()
         if (!owner || !repo) {
-          setError('先完成第 2 步并填好仓库名')
+          setError(t('先完成第 2 步并填好仓库名'))
           return
         }
         void run('npm', async () => {
           const prepared = await api('npm/prepare', { dir: publishDir, owner, repo })
           const ok =
             typeof window === 'undefined' ||
-            window.confirm(`会在 ${owner}/${repo} 里写入 ${prepared.path}，然后触发一次 npm 发布（${prepared.package}）。继续？`)
+            window.confirm(tf(t('会在 {0}/{1} 里写入 {2}，然后触发一次 npm 发布（{3}）。继续？'), owner, repo, prepared.path, prepared.package))
           if (!ok) return prepared
           const dispatched = await api('npm/dispatch', { owner, repo })
           setNpmRun(dispatched.run)
@@ -668,7 +743,7 @@ window.__ModuleLoader__.load({
         const owner = targetOwner
         const repo = String(repoTarget).trim()
         if (!owner || !repo) {
-          setError('先完成第 2 步并填好仓库名')
+          setError(t('先完成第 2 步并填好仓库名'))
           return
         }
         void run('npmstate', async () => {
@@ -690,7 +765,7 @@ window.__ModuleLoader__.load({
         const owner = targetOwner
         const repo = String(repoTarget).trim()
         if (!owner || !repo) {
-          setError('先完成第 2 步并填好仓库名')
+          setError(t('先完成第 2 步并填好仓库名'))
           return
         }
         void run('readiness', async () => {
@@ -703,7 +778,7 @@ window.__ModuleLoader__.load({
       const makeReleaseAsset = () => {        const owner = targetOwner
         const repo = String(repoTarget).trim()
         if (!owner || !repo) {
-          setError('先完成第 2 步并填好仓库名')
+          setError(t('先完成第 2 步并填好仓库名'))
           return
         }
         void run('asset', async () => {
@@ -716,7 +791,7 @@ window.__ModuleLoader__.load({
       const makeMarketIndex = () => {        const owner = targetOwner
         const repo = String(repoTarget).trim()
         if (!owner || !repo) {
-          setError('先完成第 2 步并填好仓库名')
+          setError(t('先完成第 2 步并填好仓库名'))
           return
         }
         void run('index', async () => {
@@ -728,7 +803,7 @@ window.__ModuleLoader__.load({
 
       const runProbe = () => {        const [owner, repo] = targetRepoFull().split('/')
         if (!probeName.trim()) {
-          setError('先填包名（package.json 的 name）')
+          setError(t('先填包名（package.json 的 name）'))
           return
         }
         void run('probe', async () => {
@@ -765,7 +840,7 @@ window.__ModuleLoader__.load({
         try {
           await api('auth/use', { kind })
           await refreshStatus()
-          setAuthMessage(`已切换到 ${kind}`)
+          setAuthMessage(tf(t('已切换到 {0}'), kind))
         } catch (failure) {
           setAuthMessage(failure instanceof Error ? failure.message : String(failure))
         } finally {
@@ -775,7 +850,7 @@ window.__ModuleLoader__.load({
 
       const savePat = async () => {
         if (!patInput.trim()) {
-          setAuthMessage('先粘贴一个令牌')
+          setAuthMessage(t('先粘贴一个令牌'))
           return
         }
         setAuthBusy('pat')
@@ -783,7 +858,7 @@ window.__ModuleLoader__.load({
         try {
           const result = await api('auth/pat', { token: patInput.trim() })
           setPatInput('')
-          setAuthMessage(`已保存令牌（${result.login || '未知账号'} · ${result.fingerprint}），并设为当前连接`)
+          setAuthMessage(tf(t('已保存令牌（{0} · {1}），并设为当前连接'), result.login || '未知账号', result.fingerprint))
           await refreshStatus()
         } catch (failure) {
           setAuthMessage(failure instanceof Error ? failure.message : String(failure))
@@ -797,7 +872,7 @@ window.__ModuleLoader__.load({
         setAuthMessage('')
         try {
           await api('auth/pat/clear', {})
-          setAuthMessage('已删除本机保存的令牌')
+          setAuthMessage(t('已删除本机保存的令牌'))
           await refreshStatus()
         } catch (failure) {
           setAuthMessage(failure instanceof Error ? failure.message : String(failure))
@@ -813,19 +888,19 @@ window.__ModuleLoader__.load({
         try {
           const started = await api('auth/device/start', {})
           setDevice(started)
-          setAuthMessage(`在 ${started.verificationUri} 输入 ${started.userCode}（${Math.round(started.expiresIn / 60)} 分钟内有效）`)
+          setAuthMessage(tf(t('在 {0} 输入 {1}（{2} 分钟内有效）'), started.verificationUri, started.userCode, Math.round(started.expiresIn / 60)))
           const poll = async () => {
             try {
               const result = await api('auth/device/poll', { deviceCode: started.deviceCode })
               if (result.status === 'ok') {
                 setDevice(null)
-                setAuthMessage('授权完成，已切换为「App 用户授权」：通知与代码搜索现在可用')
+                setAuthMessage(t('授权完成，已切换为「App 用户授权」：通知与代码搜索现在可用'))
                 await refreshStatus()
                 return
               }
               if (result.status === 'expired' || result.status === 'denied') {
                 setDevice(null)
-                setAuthMessage(result.status === 'expired' ? '设备码已过期，请重新发起' : '授权被拒绝')
+                setAuthMessage(result.status === 'expired' ? '设备码已过期，请重新发起' : t('授权被拒绝'))
                 return
               }
               setTimeout(() => { void poll() }, result.slowDown ? 8000 : 5000)
@@ -858,29 +933,29 @@ window.__ModuleLoader__.load({
       const authAccount = status && status.auth ? status.auth.account : ''
 
       const badge = status && status.configured
-        ? status.installation ? `已连接 ${status.installation.account}` : 'App 已注册，尚未安装'
-        : '未配置'
+        ? status.installation ? `已连接 ${status.installation.account}` : t('App 已注册，尚未安装')
+        : t('未配置')
 
       return h('div', { style: S.inner },
         h('div', { style: S.header },
           h('div', null,
-            h('h2', { style: S.title }, 'GitHub 控制台'),
+            h('h2', { style: S.title }, t('GitHub 控制台')),
             h('div', { style: S.sub }, `v${status ? status.version : '0.1.0'} · ${badge}${status && status.repositoryCount !== null && status.repositoryCount !== undefined ? ` · ${status.repositoryCount} 个仓库` : ''}`),
           ),
-          h('span', { style: S.badge(Boolean(status && status.installation)) }, busy ? '处理中…' : status && status.installation ? '已连接' : '未就绪'),
+          h('span', { style: S.badge(Boolean(status && status.installation)) }, busy ? '处理中…' : status && status.installation ? '已连接' : t('未就绪')),
         ),
         error ? h('div', { style: S.error }, error) : null,
         installationStale
           ? h('div', { style: S.warn },
-              `本地记录的安装（id ${status.installation.id}）在 App 的安装列表里已经找不到了：可能已在 GitHub 上取消。`,
-              h('button', { style: { ...S.button, marginLeft: 8, padding: '2px 10px', fontSize: 12 }, onClick: () => run('resetInstall', async () => { await api('auth/reset'); await refreshStatus() }) }, '清除本地凭据'),
+              tf(t('本地记录的安装（id {0}）在 App 的安装列表里已经找不到了：可能已在 GitHub 上取消。'), status.installation.id),
+              h('button', { style: { ...S.button, marginLeft: 8, padding: '2px 10px', fontSize: 12 }, onClick: () => run('resetInstall', async () => { await api('auth/reset'); await refreshStatus() }) }, t('清除本地凭据')),
             )
           : null,
         // A blocked popup must never be a dead end: this link works everywhere.
         setupUrl
           ? h('div', { style: { ...S.card, borderColor: 'var(--dsw-alias-border-l2)' } },
-            h('strong', { style: { fontSize: 13 } }, '新窗口没打开？手动继续'),
-            h('p', { style: S.notice }, '复制或点下面的地址打开 GitHub 创建页；完成后回到这里，状态会自动更新。'),
+            h('strong', { style: { fontSize: 13 } }, t('新窗口没打开？手动继续')),
+            h('p', { style: S.notice }, t('复制或点下面的地址打开 GitHub 创建页；完成后回到这里，状态会自动更新。')),
             h('a', { href: setupUrl, target: '_blank', rel: 'noreferrer', style: { color: 'var(--dsw-alias-brand-primary)', fontSize: 12, overflowWrap: 'anywhere' } }, setupUrl),
           )
           : null,
@@ -890,30 +965,30 @@ window.__ModuleLoader__.load({
           h('div', { style: { ...S.line, justifyContent: 'space-between' } },
             h('strong', { style: { fontSize: 13 } },
               discovered && discovered.count
-                ? `发现 ${discovered.count} 个可以发布的插件`
-                : '先看本地：哪些目录可以发布'),
+                ? tf(t('发现 {0} 个可以发布的插件'), discovered.count)
+                : t('先看本地：哪些目录可以发布')),
             h('div', { style: { display: 'flex', gap: 6 } },
-              h('button', { style: S.button, disabled: busy === 'discover', onClick: () => runDiscover(discoverRoot) }, busy === 'discover' ? '扫描中…' : '重新扫描'),
+              h('button', { style: S.button, disabled: busy === 'discover', onClick: () => runDiscover(discoverRoot) }, busy === 'discover' ? '扫描中…' : t('重新扫描')),
             ),
           ),
           discovered === null && !discoverError
-            ? h('p', { style: S.notice }, '正在扫描工作区…')
+            ? h('p', { style: S.notice }, t('正在扫描工作区…'))
             : null,
           discoverError
             ? h('div', null,
               h('div', { style: S.warn }, discoverError),
               h('div', { style: { display: 'flex', gap: 8, marginTop: 6 } },
-                h('input', { style: S.input, value: discoverRoot, placeholder: '换一个父目录再试，例如 C:\\Users\\你\\projects', onChange: (event) => setDiscoverRoot(event.target.value), onKeyDown: (event) => { if (event.key === 'Enter') void runDiscover(discoverRoot) } }),
-                h('button', { style: S.button, onClick: () => runDiscover(discoverRoot) }, '扫描'),
+                h('input', { style: S.input, value: discoverRoot, placeholder: t('换一个父目录再试，例如 C:\\Users\\你\\projects'), onChange: (event) => setDiscoverRoot(event.target.value), onKeyDown: (event) => { if (event.key === 'Enter') void runDiscover(discoverRoot) } }),
+                h('button', { style: S.button, onClick: () => runDiscover(discoverRoot) }, t('扫描')),
               ),
             )
             : null,
           discovered && discovered.count === 0
             ? h('div', null,
-              h('p', { style: S.notice }, '没找到声明 dsh.bundle.patch 的插件目录（只扫项目根及其下两级）。填一个父目录再扫一次：'),
+              h('p', { style: S.notice }, t('没找到声明 dsh.bundle.patch 的插件目录（只扫项目根及其下两级）。填一个父目录再扫一次：')),
               h('div', { style: { display: 'flex', gap: 8, marginTop: 6 } },
-                h('input', { style: S.input, value: discoverRoot, placeholder: '例如 C:\\Users\\你\\projects', onChange: (event) => setDiscoverRoot(event.target.value), onKeyDown: (event) => { if (event.key === 'Enter') void runDiscover(discoverRoot) } }),
-                h('button', { style: S.button, disabled: busy === 'discover', onClick: () => runDiscover(discoverRoot) }, '扫描'),
+                h('input', { style: S.input, value: discoverRoot, placeholder: t('例如 C:\\Users\\你\\projects'), onChange: (event) => setDiscoverRoot(event.target.value), onKeyDown: (event) => { if (event.key === 'Enter') void runDiscover(discoverRoot) } }),
+                h('button', { style: S.button, disabled: busy === 'discover', onClick: () => runDiscover(discoverRoot) }, t('扫描')),
               ),
             )
             : null,
@@ -921,33 +996,33 @@ window.__ModuleLoader__.load({
             h('div', { key: item.dir, style: S.row },
               h('span', { style: S.name, title: item.dir }, item.name || item.dir),
               h('span', { style: S.meta }, item.version || ''),
-              h('button', { style: S.button, disabled: Boolean(preflightingDir), onClick: () => useCandidate(item) }, preflightingDir === item.dir ? '体检中…' : '体检'),
+              h('button', { style: S.button, disabled: Boolean(preflightingDir), onClick: () => useCandidate(item) }, preflightingDir === item.dir ? '体检中…' : t('体检')),
             ),
           ),
           discovered && discovered.count > 8
-            ? h('p', { style: S.notice }, `只列出最近修改的 8 个（共 ${discovered.count} 个${discovered.limited ? '，已达到 40 条扫描上限' : ''}）；其余可在「发布」页直接填目录。`)
+            ? h('p', { style: S.notice }, tf(t('只列出最近修改的 8 个（共 {0} 个{1}）；其余可在「发布」页直接填目录。'), discovered.count, discovered.limited ? '，已达到 40 条扫描上限' : ''))
             : null,
           discovered && discovered.roots && discovered.roots.length
-            ? h('p', { style: S.notice }, '已扫描：', discovered.roots.map((item) => `${item.root}${item.exists ? `（${item.found}）` : '（不存在）'}`).join(' · '))
+            ? h('p', { style: S.notice }, t('已扫描：'), discovered.roots.map((item) => `${item.root}${item.exists ? `（${item.found}）` : '（不存在）'}`).join(' · '))
             : null,
-          h('p', { style: S.notice }, '扫描只读本地文件；体检会把包名发到 npm registry 查重，除此之外不上传任何内容，也不需要 GitHub 账号。'),
+          h('p', { style: S.notice }, t('扫描只读本地文件；体检会把包名发到 npm registry 查重，除此之外不上传任何内容，也不需要 GitHub 账号。')),
         ),
         h('div', { style: S.tabs, role: 'tablist' },
           ['status', 'repos', 'inbox', 'publish', 'market'].map((key) =>
             h(Tab, { key, active: tab === key, onClick: () => { setTab(key); if (key === 'repos' && !reposLoaded) loadRepos() } },
-              { status: '状态', repos: '仓库', inbox: '收件箱', publish: '发布', market: '市场' }[key]),
+              { status: t('状态'), repos: t('仓库'), inbox: t('收件箱'), publish: t('发布'), market: t('市场') }[key]),
           ),
         ),
 
         tab === 'status'
           ? h('div', null,
             h('div', { style: S.card },
-              h('div', { style: S.line }, h('span', { style: S.label }, 'GitHub App'), h('span', { style: S.value }, status && status.app ? `${status.app.name || '未命名'} · ID ${status.app.appId}` : '尚未注册')),
-              h('div', { style: S.line }, h('span', { style: S.label }, '安装'), h('span', { style: S.value }, status && status.installation ? `${status.installation.account} (id ${status.installation.id})` : status && status.app ? 'App 已就绪，但还没安装到任何账号' : '尚未注册')),
+              h('div', { style: S.line }, h('span', { style: S.label }, 'GitHub App'), h('span', { style: S.value }, status && status.app ? `${status.app.name || '未命名'} · ID ${status.app.appId}` : t('尚未注册'))),
+              h('div', { style: S.line }, h('span', { style: S.label }, t('安装')), h('span', { style: S.value }, status && status.installation ? `${status.installation.account} (id ${status.installation.id})` : status && status.app ? 'App 已就绪，但还没安装到任何账号' : t('尚未注册'))),
               status && status.app
-                ? h('div', { style: S.line }, h('span', { style: S.label }, '令牌'), h('span', { style: S.value }, status.installationToken ? `有效至 ${new Date(status.installationToken.expiresAt).toLocaleTimeString()}` : '尚未换取（首次调用时自动获取）'))
+                ? h('div', { style: S.line }, h('span', { style: S.label }, t('令牌')), h('span', { style: S.value }, status.installationToken ? `有效至 ${new Date(status.installationToken.expiresAt).toLocaleTimeString()}` : t('尚未换取（首次调用时自动获取）')))
                 : null,
-              h('div', { style: S.line }, h('span', { style: S.label }, '发布默认'), h('span', { style: S.value }, status && status.publish ? `分支 ${status.publish.branch} · topic ${status.publish.topic}` : '')),
+              h('div', { style: S.line }, h('span', { style: S.label }, t('发布默认')), h('span', { style: S.value }, status && status.publish ? `分支 ${status.publish.branch} · topic ${status.publish.topic}` : '')),
               status && status.error ? h('div', { style: S.warn }, status.error) : null,
               status && status.errors && status.errors.length
                 ? status.errors.map((item, index) => h('div', { key: index, style: S.warn }, item))
@@ -958,13 +1033,13 @@ window.__ModuleLoader__.load({
             ),
             h('div', { style: S.card },
               h('div', { style: { ...S.line, justifyContent: 'space-between' } },
-                h('strong', { style: { fontSize: 13 } }, '连接方式'),
+                h('strong', { style: { fontSize: 13 } }, t('连接方式')),
                 h('span', { style: S.badge(authKind === 'app' || authKind === 'pat' || authKind === 'env') },
-                  { app: 'GitHub App', pat: '个人访问令牌', env: '环境变量', none: '未连接' }[authKind] || authKind),
+                  { app: 'GitHub App', pat: t('个人访问令牌'), env: t('环境变量'), none: t('未连接') }[authKind] || authKind),
               ),
-              h('p', { style: S.notice }, `当前账号：${authAccount || '—'}${status && status.auth && status.auth.readOnly ? ' · 只读模式' : ''}`),
+              h('p', { style: S.notice }, tf(t('当前账号：{0}{1}'), authAccount || '—', status && status.auth && status.auth.readOnly ? ' · 只读模式' : '')),
               h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', margin: '6px 0' } },
-                [['app', 'GitHub App'], ['oauth', 'App 用户授权'], ['pat', '个人访问令牌'], ['env', `环境变量（${status && status.connections ? status.connections.env.name : 'GITHUB_TOKEN'}）`]].map(([kind, label]) =>
+                [['app', 'GitHub App'], ['oauth', t('App 用户授权')], ['pat', t('个人访问令牌')], ['env', tf(t('环境变量（{0}）'), status && status.connections ? status.connections.env.name : 'GITHUB_TOKEN')]].map(([kind, label]) =>
                   h('button', {
                     key: kind,
                     style: authKind === kind ? { ...S.primary, padding: '4px 12px', fontSize: 12 } : { ...S.button, padding: '4px 12px', fontSize: 12 },
@@ -978,21 +1053,21 @@ window.__ModuleLoader__.load({
                   style: { ...S.input, flex: 1, minWidth: 200 },
                   type: 'password',
                   value: patInput,
-                  placeholder: status && status.connections && status.connections.pat.configured ? `已保存 ${status.connections.pat.fingerprint}（粘贴新值可替换）` : '粘贴个人访问令牌（ghp_… / github_pat_…）',
+                  placeholder: status && status.connections && status.connections.pat.configured ? `已保存 ${status.connections.pat.fingerprint}（粘贴新值可替换）` : t('粘贴个人访问令牌（ghp_… / github_pat_…）'),
                   onChange: (event) => setPatInput(event.target.value),
                 }),
-                h('button', { style: S.button, disabled: authBusy === 'pat', onClick: savePat }, authBusy === 'pat' ? '验证中…' : '保存令牌'),
+                h('button', { style: S.button, disabled: authBusy === 'pat', onClick: savePat }, authBusy === 'pat' ? '验证中…' : t('保存令牌')),
                 status && status.connections && status.connections.pat.configured
-                  ? h('button', { style: S.danger, disabled: authBusy === 'pat-clear', onClick: clearPat }, '删除令牌')
+                  ? h('button', { style: S.danger, disabled: authBusy === 'pat-clear', onClick: clearPat }, t('删除令牌'))
                   : null,
               ),
-              h('p', { style: S.notice }, '令牌只写入 DSH 凭据服务，面板只显示末四位；环境变量方式不落盘。通知中心与代码搜索只有用户令牌能做，App 安装令牌做不到。'),
+              h('p', { style: S.notice }, t('令牌只写入 DSH 凭据服务，面板只显示末四位；环境变量方式不落盘。通知中心与代码搜索只有用户令牌能做，App 安装令牌做不到。')),
               h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 4 } },
                 h('button', {
                   style: S.primary,
                   disabled: authBusy === 'device' || Boolean(device),
                   onClick: startDevice,
-                }, authBusy === 'device' ? '申请中…' : device ? `等待授权：${device.userCode}` : '设备码授权（推荐，无需回调地址）'),
+                }, authBusy === 'device' ? '申请中…' : device ? `等待授权：${device.userCode}` : t('设备码授权（推荐，无需回调地址）')),
                 h('button', {
                   style: S.button,
                   disabled: authBusy === 'oauth',
@@ -1004,8 +1079,8 @@ window.__ModuleLoader__.load({
                       window.open(result.url, '_blank', 'noreferrer')
                       setAuthMessage(
                         result.callbackRegistered
-                          ? '已打开 GitHub 授权页：同意后回来点「刷新状态」，再选「App 用户授权」。'
-                          : `先在 App 设置里加这个回调地址再授权：${result.callbackUrl}`,
+                          ? t('已打开 GitHub 授权页：同意后回来点「刷新状态」，再选「App 用户授权」。')
+                          : tf(t('先在 App 设置里加这个回调地址再授权：{0}'), result.callbackUrl),
                       )
                     } catch (failure) {
                       setAuthMessage(failure instanceof Error ? failure.message : String(failure))
@@ -1013,22 +1088,22 @@ window.__ModuleLoader__.load({
                       setAuthBusy('')
                     }
                   },
-                }, authBusy === 'oauth' ? '打开中…' : '授权 App 用户身份（拿通知与代码搜索）'),
+                }, authBusy === 'oauth' ? '打开中…' : t('授权 App 用户身份（拿通知与代码搜索）')),
                 status && status.connections && status.connections.oauth && status.connections.oauth.configured
                   ? h('button', {
                       style: S.danger,
                       onClick: async () => {
                         await api('auth/oauth/clear', {})
-                        setAuthMessage('已删除用户授权')
+                        setAuthMessage(t('已删除用户授权'))
                         await refreshStatus()
                       },
-                    }, '撤销用户授权')
+                    }, t('撤销用户授权'))
                   : null,
               ),
               authMessage ? h('p', { style: /失败|没有|拒绝|过期|不能|需要/.test(authMessage) ? S.warn : S.notice }, authMessage) : null,
               status && status.app && status.app.slug
                 ? h('p', { style: S.notice },
-                  'App 设置页（Device Flow / 回调地址都在这里）：',
+                  t('App 设置页（Device Flow / 回调地址都在这里）：'),
                   h('a', {
                     href: `https://github.com/settings/apps/${status.app.slug}`,
                     target: '_blank',
@@ -1039,15 +1114,15 @@ window.__ModuleLoader__.load({
                 : null,
               device
                 ? h('p', { style: S.notice },
-                  '在浏览器打开 ',
+                  t('在浏览器打开 '),
                   h('a', { href: device.verificationUri, target: '_blank', rel: 'noreferrer', style: { color: 'var(--dsw-alias-brand-primary)' } }, device.verificationUri),
-                  '，输入 ',
+                  t('，输入 '),
                   h(CopyValue, { value: device.userCode }),
-                  ' 并确认。插件会自动轮询结果。',
+                  t(' 并确认。插件会自动轮询结果。'),
                 )
                 : null,
               h('p', { style: S.notice },
-                '按钮没反应？直接打开这个页面授权（不依赖面板）：',
+                t('按钮没反应？直接打开这个页面授权（不依赖面板）：'),
                 h('br'),
                 h('a', {
                   href: '/github-console/device',
@@ -1058,18 +1133,18 @@ window.__ModuleLoader__.load({
               ),
               status && status.auth && status.auth.capabilities
                 ? h('div', { style: { marginTop: 6 } },
-                  h('div', { style: S.meta }, '当前连接的能力'),
+                  h('div', { style: S.meta }, t('当前连接的能力')),
                   h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 4, fontSize: 12 } },
                     [
-                      ['repoRead', '代码读'],
-                      ['repoWrite', '代码写'],
-                      ['pullWrite', 'PR 写'],
-                      ['issueWrite', 'Issue 写'],
+                      ['repoRead', t('代码读')],
+                      ['repoWrite', t('代码写')],
+                      ['pullWrite', t('PR 写')],
+                      ['issueWrite', t('Issue 写')],
                       ['actionsWrite', 'Actions'],
                       ['workflowsWrite', 'Workflow'],
-                      ['adminWrite', '管理'],
-                      ['notifications', '通知'],
-                      ['codeSearch', '代码搜索'],
+                      ['adminWrite', t('管理')],
+                      ['notifications', t('通知')],
+                      ['codeSearch', t('代码搜索')],
                     ].map(([key, label]) =>
                       h('span', { key, style: { color: status.auth.capabilities[key] ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-label-secondary)' } },
                         `${status.auth.capabilities[key] ? '✓' : '✕'} ${label}`),
@@ -1078,46 +1153,46 @@ window.__ModuleLoader__.load({
                 )
                 : null,
               status && status.auth && status.auth.readOnly
-                ? h('p', { style: S.warn }, `只读：${status.auth.readOnlyReason || '当前连接没有写权限'}`)
+                ? h('p', { style: S.warn }, tf(t('只读：{0}'), status.auth.readOnlyReason || '当前连接没有写权限'))
                 : null,
             ),
             // Next-step card: exactly one primary action per state, so a user who
             // just registered is never told to register again.
             h('div', { style: S.card },
               h('strong', { style: { fontSize: 13 } }, !status || !status.configured
-                ? '第 1 步：注册一个仅你可见的 GitHub App'
+                ? t('第 1 步：注册一个仅你可见的 GitHub App')
                 : !status.installation
-                  ? '第 2 步：把 App 安装到你的账号或组织'
-                  : '已就绪：可以浏览仓库与发布插件'),
+                  ? t('第 2 步：把 App 安装到你的账号或组织')
+                  : t('已就绪：可以浏览仓库与发布插件')),
               h('p', { style: S.notice }, !status || !status.configured
-                ? '点击后会在你的 GitHub 账号下创建一个私有 App（权限：仓库内容读写 / 管理 / PR / Issue / Actions / Workflows）。私钥只写入 DSH 凭据服务，面板永远拿不到原文。'
+                ? t('点击后会在你的 GitHub 账号下创建一个私有 App（权限：仓库内容读写 / 管理 / PR / Issue / Actions / Workflows）。私钥只写入 DSH 凭据服务，面板永远拿不到原文。')
                 : !status.installation
-                  ? '安装时选择要交给插件的仓库（可选全部或指定仓库）。装完通常几秒后自动更新；没反应再点「刷新状态」。'
-                  : '仓库页可以浏览文件并直接提交修改；发布页可以体检并推送到已存在的仓库。'),
+                  ? t('安装时选择要交给插件的仓库（可选全部或指定仓库）。装完通常几秒后自动更新；没反应再点「刷新状态」。')
+                  : t('仓库页可以浏览文件并直接提交修改；发布页可以体检并推送到已存在的仓库。')),
               h('div', { style: { display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap', alignItems: 'center' } },
                 !status || !status.configured
-                  ? h('button', { style: S.primary, disabled: busy === 'register', onClick: () => registerApp(false) }, busy === 'register' ? '准备中…' : '注册 GitHub App')
+                  ? h('button', { style: S.primary, disabled: busy === 'register', onClick: () => registerApp(false) }, busy === 'register' ? '准备中…' : t('注册 GitHub App'))
                   : !status.installation
-                    ? h('a', { href: installUrl, target: '_blank', rel: 'noreferrer', style: { ...S.primary, display: 'inline-block', textDecoration: 'none' } }, '打开 App 安装页')
+                    ? h('a', { href: installUrl, target: '_blank', rel: 'noreferrer', style: { ...S.primary, display: 'inline-block', textDecoration: 'none' } }, t('打开 App 安装页'))
                     : null,
-                h('button', { style: S.button, disabled: busy === 'status', onClick: refreshStatus }, busy === 'status' ? '刷新中…' : '刷新状态'),
+                h('button', { style: S.button, disabled: busy === 'status', onClick: refreshStatus }, busy === 'status' ? '刷新中…' : t('刷新状态')),
                 status && status.configured
                   ? h('button', {
                       style: S.danger,
                       disabled: busy === 'register',
                       onClick: () => {
-                        const ok = typeof window === 'undefined' || window.confirm('重新注册会替换本机保存的 App 私钥，并清掉已选安装。确定继续？')
+                        const ok = typeof window === 'undefined' || window.confirm(t('重新注册会替换本机保存的 App 私钥，并清掉已选安装。确定继续？'))
                         if (!ok) return
                         void registerApp(true)
                       },
-                    }, '重新注册 GitHub App')
+                    }, t('重新注册 GitHub App'))
                   : null,
                 status && status.configured
                   ? h('button', {
                       style: S.danger,
                       disabled: busy === 'reset',
                       onClick: () => {
-                        const ok = typeof window === 'undefined' || window.confirm('清除本机保存的 GitHub App 凭据？私钥本机只有这一份，清除后需要重新注册 App。')
+                        const ok = typeof window === 'undefined' || window.confirm(t('清除本机保存的 GitHub App 凭据？私钥本机只有这一份，清除后需要重新注册 App。'))
                         if (!ok) return
                         void run('reset', async () => {
                           await api('auth/reset')
@@ -1125,12 +1200,12 @@ window.__ModuleLoader__.load({
                           await refreshStatus()
                         })
                       },
-                    }, '清除本地 App 凭据')
+                    }, t('清除本地 App 凭据'))
                   : null,
               ),
               setupUrl
                 ? h('p', { style: S.notice },
-                  '若新窗口没有自动打开，手动打开：',
+                  t('若新窗口没有自动打开，手动打开：'),
                   h('br'),
                   h('a', { href: setupUrl, target: '_blank', rel: 'noreferrer', style: { color: 'var(--dsw-alias-brand-primary)', overflowWrap: 'anywhere' } }, setupUrl),
                 )
@@ -1138,14 +1213,14 @@ window.__ModuleLoader__.load({
             ),
             status && status.installations && status.installations.length
               ? h('div', { style: S.card },
-                h('strong', { style: { fontSize: 13 } }, '选择 installation'),
+                h('strong', { style: { fontSize: 13 } }, t('选择 installation')),
                 status.installations.map((item) =>
                   h('div', { key: item.id, style: S.row },
                     h('span', { style: S.name }, `${item.account}${item.accountType ? ` · ${item.accountType}` : ''}`),
                     h('span', { style: S.meta }, `id ${item.id}`),
                     status.installation && String(status.installation.id) === String(item.id)
-                      ? h('span', { style: S.badge(true) }, '当前')
-                      : h('button', { style: S.button, disabled: busy === 'select', onClick: () => run('select', async () => { await api('installations/select', { id: item.id }); await refreshStatus() }) }, '使用'),
+                      ? h('span', { style: S.badge(true) }, t('当前'))
+                      : h('button', { style: S.button, disabled: busy === 'select', onClick: () => run('select', async () => { await api('installations/select', { id: item.id }); await refreshStatus() }) }, t('使用')),
                   ),
                 ),
               )
@@ -1156,17 +1231,17 @@ window.__ModuleLoader__.load({
         tab === 'repos'
           ? h('div', null,
             h('div', { style: { display: 'flex', gap: 8, marginBottom: 10 } },
-              h('input', { style: S.input, value: repoQuery, placeholder: '按 owner/name 过滤', onChange: (event) => setRepoQuery(event.target.value), onKeyDown: (event) => { if (event.key === 'Enter') void loadRepos() } }),
-              h('button', { style: S.button, disabled: busy === 'repos', onClick: loadRepos }, busy === 'repos' ? '查询中…' : '查询'),
+              h('input', { style: S.input, value: repoQuery, placeholder: t('按 owner/name 过滤'), onChange: (event) => setRepoQuery(event.target.value), onKeyDown: (event) => { if (event.key === 'Enter') void loadRepos() } }),
+              h('button', { style: S.button, disabled: busy === 'repos', onClick: loadRepos }, busy === 'repos' ? '查询中…' : t('查询')),
             ),
             h('div', { style: { display: 'flex', gap: 6, marginBottom: 8, flexWrap: 'wrap' } },
-              h('input', { style: { ...S.input, flex: 1, minWidth: 180 }, value: searchQuery, placeholder: '代码搜索（需要用户连接；按当前仓库限定）', onChange: (event) => setSearchQuery(event.target.value), onKeyDown: (event) => { if (event.key === 'Enter') runCodeSearch() } }),
-              h('button', { style: S.button, disabled: busy === 'search', onClick: runCodeSearch }, busy === 'search' ? '搜索中…' : '搜索'),
-              h('button', { style: S.button, disabled: busy === 'commits', onClick: loadCommits }, busy === 'commits' ? '读取中…' : '提交历史'),
+              h('input', { style: { ...S.input, flex: 1, minWidth: 180 }, value: searchQuery, placeholder: t('代码搜索（需要用户连接；按当前仓库限定）'), onChange: (event) => setSearchQuery(event.target.value), onKeyDown: (event) => { if (event.key === 'Enter') runCodeSearch() } }),
+              h('button', { style: S.button, disabled: busy === 'search', onClick: runCodeSearch }, busy === 'search' ? '搜索中…' : t('搜索')),
+              h('button', { style: S.button, disabled: busy === 'commits', onClick: loadCommits }, busy === 'commits' ? '读取中…' : t('提交历史')),
             ),
             searchResults
               ? h('div', { style: S.card },
-                h('strong', { style: { fontSize: 13 } }, `代码搜索：${searchResults.total} 条`),
+                h('strong', { style: { fontSize: 13 } }, tf(t('代码搜索：{0} 条'), searchResults.total)),
                 searchResults.items.map((item) =>
                   h('div', { key: item.sha + item.path, style: S.row },
                     h('span', { style: S.name }, item.path),
@@ -1177,7 +1252,7 @@ window.__ModuleLoader__.load({
               : null,
             commits
               ? h('div', { style: S.card },
-                h('strong', { style: { fontSize: 13 } }, `提交历史（${commits.items.length}）`),
+                h('strong', { style: { fontSize: 13 } }, tf(t('提交历史（{0}）'), commits.items.length)),
                 commits.items.map((item) =>
                   h('div', { key: item.sha, style: S.row },
                     h('span', { style: { ...S.meta, width: 64 } }, item.short),
@@ -1188,17 +1263,17 @@ window.__ModuleLoader__.load({
               )
               : null,
             !reposLoaded
-              ? h('p', { style: S.notice }, '点「查询」列出 App 安装范围内的仓库。')
+              ? h('p', { style: S.notice }, t('点「查询」列出 App 安装范围内的仓库。'))
               : repos.length === 0
-                ? h('p', { style: S.notice }, reposTotal > 0 ? '没有匹配的仓库，换个过滤词试试。' : 'App 的安装范围内还没有仓库：到 GitHub → Settings → Applications 里给这个安装添加仓库。')
+                ? h('p', { style: S.notice }, reposTotal > 0 ? '没有匹配的仓库，换个过滤词试试。' : t('App 的安装范围内还没有仓库：到 GitHub → Settings → Applications 里给这个安装添加仓库。'))
                 : h('div', { style: S.card },
                   h('div', { style: { ...S.line, justifyContent: 'space-between' } },
-                    h('span', { style: S.meta }, `共 ${reposTotal} 个，显示 ${repos.length} 个`),
+                    h('span', { style: S.meta }, tf(t('共 {0} 个，显示 {1} 个'), reposTotal, repos.length)),
                   ),
                   repos.map((repo) =>
                     h('div', { key: repo.id, style: { ...S.row, cursor: 'pointer', background: selectedRepo === repo.fullName ? 'var(--dsw-alias-bg-layer-2)' : 'transparent' }, onClick: () => openRepo(repo.fullName) },
                       h('span', { style: S.name }, repo.fullName),
-                      h('span', { style: S.meta }, repo.private ? '私有' : '公开'),
+                      h('span', { style: S.meta }, repo.private ? '私有' : t('公开')),
                       h('span', { style: S.meta }, repo.defaultBranch),
                     ),
                   ),
@@ -1207,7 +1282,7 @@ window.__ModuleLoader__.load({
               ? h('div', { style: S.card },
                 h('div', { style: { ...S.line, justifyContent: 'space-between' } },
                   h('strong', { style: { fontSize: 13 } }, `${selectedRepo} @ ${tree.ref}`),
-                  h('span', { style: S.meta }, `${tree.returned} 项${tree.truncated ? '（已截断）' : ''}`),
+                  h('span', { style: S.meta }, tf(t('{0} 项{1}'), tree.returned, tree.truncated ? '（已截断）' : '')),
                 ),
                 h('div', { style: { maxHeight: 260, overflowY: 'auto' } },
                   tree.entries.filter((entry) => entry.type === 'blob').slice(0, 200).map((entry) =>
@@ -1236,16 +1311,16 @@ window.__ModuleLoader__.load({
                     }),
                     h('div', { style: { display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' } },
                       h('input', { style: { ...S.input, flex: 1, minWidth: 180 }, value: commitMessage, placeholder: `chore: update ${file.path}`, onChange: (event) => setCommitMessage(event.target.value) }),
-                      h('button', { style: S.primary, disabled: busy === 'save', onClick: saveFile }, busy === 'save' ? '提交中…' : '提交并直接进默认分支'),
-                      h('button', { style: S.button, onClick: () => { setEditing(false); setDraft('') } }, '放弃'),
-                      h('button', { style: S.button, disabled: busy === 'file', onClick: () => openFile(file.path) }, '重新读取远端版本'),
+                      h('button', { style: S.primary, disabled: busy === 'save', onClick: saveFile }, busy === 'save' ? '提交中…' : t('提交并直接进默认分支')),
+                      h('button', { style: S.button, onClick: () => { setEditing(false); setDraft('') } }, t('放弃')),
+                      h('button', { style: S.button, disabled: busy === 'file', onClick: () => openFile(file.path) }, t('重新读取远端版本')),
                     ),
-                    h('p', { style: S.notice }, '提交会直接写到仓库的默认分支（不自动开 PR）。若远端在你编辑期间有改动，提交会被拒绝并提示冲突，此时先「重新读取远端版本」，草稿仍在编辑框里。'),
+                    h('p', { style: S.notice }, t('提交会直接写到仓库的默认分支（不自动开 PR）。若远端在你编辑期间有改动，提交会被拒绝并提示冲突，此时先「重新读取远端版本」，草稿仍在编辑框里。')),
                   )
                   : h('div', null,
                     h('pre', { style: S.pre }, file.text),
                     h('div', { style: { display: 'flex', gap: 8, marginTop: 8 } },
-                      h('button', { style: S.button, onClick: () => { setEditing(true); setDraft(file.text) } }, '编辑'),
+                      h('button', { style: S.button, onClick: () => { setEditing(true); setDraft(file.text) } }, t('编辑')),
                     ),
                   ),
               )
@@ -1256,21 +1331,21 @@ window.__ModuleLoader__.load({
         tab === 'inbox'
           ? h('div', null,
             h('div', { style: { display: 'flex', gap: 8, marginBottom: 10, flexWrap: 'wrap' } },
-              h('span', { style: { ...S.meta, alignSelf: 'center' } }, selectedRepo || targetRepoFull() || '未选仓库'),
-              h('button', { style: S.button, disabled: busy === 'inbox', onClick: loadInbox }, busy === 'inbox' ? '拉取中…' : '拉取'),
+              h('span', { style: { ...S.meta, alignSelf: 'center' } }, selectedRepo || targetRepoFull() || t('未选仓库')),
+              h('button', { style: S.button, disabled: busy === 'inbox', onClick: loadInbox }, busy === 'inbox' ? '拉取中…' : t('拉取')),
             ),
             inbox.errors && inbox.errors.length
               ? inbox.errors.map((item, index) => h('div', { key: index, style: S.warn }, item))
               : null,
             h('div', { style: S.card },
               h('div', { style: { ...S.line, justifyContent: 'space-between' } },
-                h('strong', { style: { fontSize: 13 } }, '通知'),
+                h('strong', { style: { fontSize: 13 } }, t('通知')),
                 h('div', { style: { display: 'flex', gap: 6 } },
-                  h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, disabled: busy === 'notice', onClick: loadNotifications }, '拉取'),
-                  h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, disabled: busy === 'notice-read', onClick: readAllNotifications }, '全部已读'),
+                  h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, disabled: busy === 'notice', onClick: loadNotifications }, t('拉取')),
+                  h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, disabled: busy === 'notice-read', onClick: readAllNotifications }, t('全部已读')),
                 ),
               ),
-              h('p', { style: S.notice }, '通知只有「个人访问令牌 / 环境变量」连接能读；GitHub 不对 App 令牌开放这个接口。'),
+              h('p', { style: S.notice }, t('通知只有「个人访问令牌 / 环境变量」连接能读；GitHub 不对 App 令牌开放这个接口。')),
               notifications
                 ? notifications.items.length
                   ? notifications.items.map((item) =>
@@ -1280,7 +1355,7 @@ window.__ModuleLoader__.load({
                       h('span', { style: S.meta }, item.repo),
                     ),
                   )
-                  : h('p', { style: S.notice }, `没有未读通知（${notifications.count} 条）`)
+                  : h('p', { style: S.notice }, tf(t('没有未读通知（{0} 条）'), notifications.count))
                 : null,
             ),
             inbox.issues
@@ -1291,7 +1366,7 @@ window.__ModuleLoader__.load({
                     h('span', { style: { ...S.meta, width: 46 } }, `#${item.number}`),
                     h('span', { style: S.name }, item.title),
                     h('span', { style: S.meta }, item.isPullRequest ? 'PR' : item.user),
-                    h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, disabled: busy === 'issue', onClick: () => toggleIssue(item) }, item.state === 'open' ? '关闭' : '重开'),
+                    h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, disabled: busy === 'issue', onClick: () => toggleIssue(item) }, item.state === 'open' ? '关闭' : t('重开')),
                   ),
                 ),
               )
@@ -1316,7 +1391,7 @@ window.__ModuleLoader__.load({
                     h('span', { style: S.name }, item.name),
                     h('span', { style: S.meta }, `${item.status}${item.conclusion ? ` / ${item.conclusion}` : ''}`),
                     h('span', { style: S.meta }, item.branch || ''),
-                    h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, disabled: busy === 'log', onClick: () => showLog(item.id) }, '日志'),
+                    h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, disabled: busy === 'log', onClick: () => showLog(item.id) }, t('日志')),
                   ),
                 ),
               )
@@ -1324,8 +1399,8 @@ window.__ModuleLoader__.load({
             runLog
               ? h('div', { style: S.card },
                 h('div', { style: { ...S.line, justifyContent: 'space-between' } },
-                  h('strong', { style: { fontSize: 13 } }, `日志 · ${runLog.name || runLog.runId}`),
-                  h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, onClick: () => setRunLog(null) }, '关闭'),
+                  h('strong', { style: { fontSize: 13 } }, tf(t('日志 · {0}'), runLog.name || runLog.runId)),
+                  h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, onClick: () => setRunLog(null) }, t('关闭')),
                 ),
                 h('pre', { style: S.pre }, runLog.tail),
               )
@@ -1336,43 +1411,43 @@ window.__ModuleLoader__.load({
                   h('strong', { style: { fontSize: 13 } }, `#${pullDetail.number} ${pullDetail.title}`),
                   h('span', { style: S.badge(pullDetail.mergeableState === 'clean' || pullDetail.mergeable) }, `${pullDetail.state} · ${pullDetail.mergeableState || '?'}`),
                 ),
-                h('div', { style: S.line }, h('span', { style: S.label }, '分支'), h('span', { style: S.value }, `${pullDetail.head} → ${pullDetail.base}`)),
-                h('div', { style: S.line }, h('span', { style: S.label }, '变更'), h('span', { style: S.value }, `+${pullDetail.additions} / -${pullDetail.deletions} · ${pullDetail.changedFiles} 个文件`)),
+                h('div', { style: S.line }, h('span', { style: S.label }, t('分支')), h('span', { style: S.value }, `${pullDetail.head} → ${pullDetail.base}`)),
+                h('div', { style: S.line }, h('span', { style: S.label }, t('变更')), h('span', { style: S.value }, tf(t('+{0} / -{1} · {2} 个文件'), pullDetail.additions, pullDetail.deletions, pullDetail.changedFiles))),
                 pullDetail.body ? h('pre', { style: S.pre }, pullDetail.body) : null,
                 pullDetail.files.map((file) =>
                   h('div', { key: file.path, style: { marginTop: 8 } },
-                    h('div', { style: { ...S.meta } }, `${file.path} · ${file.status} +${file.additions}/-${file.deletions} · 行内评论示例：`, h('code', null, `${file.path}#1`)),
-                    h('pre', { style: { ...S.pre, maxHeight: 220 } }, file.patch || '（二进制或过大，无 patch）'),
+                    h('div', { style: { ...S.meta } }, tf(t('{0} · {1} +{2}/-{3} · 行内评论示例：'), file.path, file.status, file.additions, file.deletions), h('code', null, `${file.path}#1`)),
+                    h('pre', { style: { ...S.pre, maxHeight: 220 } }, file.patch || t('（二进制或过大，无 patch）')),
                   ),
                 ),
                 h('div', { style: { display: 'flex', gap: 6, marginTop: 10, flexWrap: 'wrap' } },
-                  h('input', { style: { ...S.input, flex: 1, minWidth: 200 }, value: inlineTarget, placeholder: '行内评论：path#line，例如 src/index.js#42', onChange: (event) => setInlineTarget(event.target.value) }),
-                  h('button', { style: S.button, disabled: busy === 'comment', onClick: () => sendPullComment(true) }, '行内评论'),
+                  h('input', { style: { ...S.input, flex: 1, minWidth: 200 }, value: inlineTarget, placeholder: t('行内评论：path#line，例如 src/index.js#42'), onChange: (event) => setInlineTarget(event.target.value) }),
+                  h('button', { style: S.button, disabled: busy === 'comment', onClick: () => sendPullComment(true) }, t('行内评论')),
                 ),
                 h('div', { style: { display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' } },
-                  h('input', { style: { ...S.input, flex: 1, minWidth: 200 }, value: commentDraft, placeholder: '会话评论', onChange: (event) => setCommentDraft(event.target.value) }),
-                  h('button', { style: S.button, disabled: busy === 'comment', onClick: () => sendPullComment(false) }, '发表评论'),
+                  h('input', { style: { ...S.input, flex: 1, minWidth: 200 }, value: commentDraft, placeholder: t('会话评论'), onChange: (event) => setCommentDraft(event.target.value) }),
+                  h('button', { style: S.button, disabled: busy === 'comment', onClick: () => sendPullComment(false) }, t('发表评论')),
                 ),
                 h('div', { style: { display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' } },
-                  h('input', { style: { ...S.input, flex: 1, minWidth: 200 }, value: reviewNote, placeholder: 'review 说明（请求修改必填）', onChange: (event) => setReviewNote(event.target.value) }),
-                  h('button', { style: S.primary, disabled: busy === 'review', onClick: () => sendReview('APPROVE') }, '批准'),
-                  h('button', { style: S.button, disabled: busy === 'review', onClick: () => sendReview('REQUEST_CHANGES') }, '请求修改'),
-                  h('button', { style: S.button, disabled: busy === 'review', onClick: () => sendReview('COMMENT') }, '仅评论'),
+                  h('input', { style: { ...S.input, flex: 1, minWidth: 200 }, value: reviewNote, placeholder: t('review 说明（请求修改必填）'), onChange: (event) => setReviewNote(event.target.value) }),
+                  h('button', { style: S.primary, disabled: busy === 'review', onClick: () => sendReview('APPROVE') }, t('批准')),
+                  h('button', { style: S.button, disabled: busy === 'review', onClick: () => sendReview('REQUEST_CHANGES') }, t('请求修改')),
+                  h('button', { style: S.button, disabled: busy === 'review', onClick: () => sendReview('COMMENT') }, t('仅评论')),
                 ),
                 h('div', { style: { display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' } },
                   h('button', {
                     style: S.danger,
                     disabled: busy === 'merge',
                     onClick: () => {
-                      if (!window.confirm(`合并 #${pullDetail.number}（squash）？`)) return
+                      if (!window.confirm(tf(t('合并 #{0}（squash）？'), pullDetail.number))) return
                       void run('merge', async () => {
                         const ref = repoRef()
                         await api('pull/merge', { ...ref, number: pullDetail.number, method: 'squash', confirm: true })
                         await openPull(pullDetail.number)
                       })
                     },
-                  }, '合并（squash）'),
-                  h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, onClick: () => setPullDetail(null) }, '收起'),
+                  }, t('合并（squash）')),
+                  h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, onClick: () => setPullDetail(null) }, t('收起')),
                 ),
               )
               : null,
@@ -1382,83 +1457,83 @@ window.__ModuleLoader__.load({
         tab === 'publish'
           ? h('div', null,
             h('div', { style: S.card },
-              h('strong', { style: { fontSize: 13 } }, '把它发到 GitHub'),
-              h('label', { style: { display: 'block', margin: '10px 0 4px', fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, '1. 要发布的插件'),
-              h('input', { style: S.input, value: publishDir, placeholder: '插件目录，例如 …\\my-plugin', onChange: (event) => setPublishDir(event.target.value) }),
+              h('strong', { style: { fontSize: 13 } }, t('把它发到 GitHub')),
+              h('label', { style: { display: 'block', margin: '10px 0 4px', fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, t('1. 要发布的插件')),
+              h('input', { style: S.input, value: publishDir, placeholder: t('插件目录，例如 …\\my-plugin'), onChange: (event) => setPublishDir(event.target.value) }),
               discovered && discovered.items && discovered.items.length
                 ? h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 } },
-                  h('span', { style: { ...S.meta, alignSelf: 'center' } }, '或从本地发现里选：'),
+                  h('span', { style: { ...S.meta, alignSelf: 'center' } }, t('或从本地发现里选：')),
                   discovered.items.slice(0, 4).map((item) =>
                     h('button', { key: item.dir, style: { ...S.button, padding: '2px 8px', fontSize: 12 }, disabled: Boolean(preflightingDir), onClick: () => useCandidate(item) }, item.name || item.dir),
                   ),
                 )
                 : null,
-              h('label', { style: { display: 'block', margin: '10px 0 4px', fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, '2. 发布到哪个账号'),
+              h('label', { style: { display: 'block', margin: '10px 0 4px', fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, t('2. 发布到哪个账号')),
               targetOwner
                 ? h('div', { style: { ...S.line, padding: '2px 0' } },
                     h('span', { style: S.value }, targetOwner),
                     h('span', { style: S.meta }, status && status.installation ? `installation ${status.installation.id}` : ''),
                   )
                 : !status || !status.configured
-                  ? h('button', { style: S.primary, disabled: busy === 'register', onClick: () => registerApp(false) }, busy === 'register' ? '准备中…' : '连接 GitHub（点一次）')
+                  ? h('button', { style: S.primary, disabled: busy === 'register', onClick: () => registerApp(false) }, busy === 'register' ? '准备中…' : t('连接 GitHub（点一次）'))
                   : h('div', null,
-                    h('a', { href: installUrl, target: '_blank', rel: 'noreferrer', style: { ...S.primary, display: 'inline-block', textDecoration: 'none' } }, '打开 App 安装页'),
-                    h('p', { style: S.notice }, 'App 已注册但还没安装到账号；装完几秒后这里会自动变成账号名。'),
+                    h('a', { href: installUrl, target: '_blank', rel: 'noreferrer', style: { ...S.primary, display: 'inline-block', textDecoration: 'none' } }, t('打开 App 安装页')),
+                    h('p', { style: S.notice }, t('App 已注册但还没安装到账号；装完几秒后这里会自动变成账号名。')),
                   ),
-              h('label', { style: { display: 'block', margin: '10px 0 4px', fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, '3. 仓库名'),
+              h('label', { style: { display: 'block', margin: '10px 0 4px', fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, t('3. 仓库名')),
               h('input', { style: S.input, value: repoTarget, placeholder: 'my-plugin', onChange: (event) => { setRepoTarget(event.target.value); setRepoTargetEdited(true) } }),
               targetOwner && repoTarget
-                ? h('p', { style: S.notice }, '将发布到：', h('strong', null, `${targetOwner}/${repoTarget}`))
+                ? h('p', { style: S.notice }, t('将发布到：'), h('strong', null, `${targetOwner}/${repoTarget}`))
                 : null,
-              h('p', { style: { ...S.warn, fontSize: 12 } }, '目标仓库必须已经存在，并且已经授权给这个 App；插件不会替你新建仓库。'),
+              h('p', { style: { ...S.warn, fontSize: 12 } }, t('目标仓库必须已经存在，并且已经授权给这个 App；插件不会替你新建仓库。')),
               createRepoUrl
                 ? h('p', { style: S.notice },
-                    '还没有这个仓库？',
-                    h('a', { href: createRepoUrl, target: '_blank', rel: 'noreferrer', style: { color: 'var(--dsw-alias-brand-primary)' } }, '在 GitHub 上建一个同名仓库'),
-                    '，建好后回 GitHub 把新仓库勾进这个 App 的安装范围，再回来点发布。',
+                    t('还没有这个仓库？'),
+                    h('a', { href: createRepoUrl, target: '_blank', rel: 'noreferrer', style: { color: 'var(--dsw-alias-brand-primary)' } }, t('在 GitHub 上建一个同名仓库')),
+                    t('，建好后回 GitHub 把新仓库勾进这个 App 的安装范围，再回来点发布。'),
                   )
                 : null,
               h('div', { style: { display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' } },
-                h('button', { style: S.button, disabled: busy === 'preflight', onClick: () => { void runPreflight() } }, preflightingDir ? '体检中…' : '先体检（不推送文件）'),
-                h('button', { style: S.primary, disabled: busy === 'publish' || !targetOwner, onClick: startPublish }, busy === 'publish' ? '发布中…' : '发布到 GitHub'),
+                h('button', { style: S.button, disabled: busy === 'preflight', onClick: () => { void runPreflight() } }, preflightingDir ? '体检中…' : t('先体检（不推送文件）')),
+                h('button', { style: S.primary, disabled: busy === 'publish' || !targetOwner, onClick: startPublish }, busy === 'publish' ? '发布中…' : t('发布到 GitHub')),
               ),
               !targetOwner
-                ? h('p', { style: S.notice }, '按钮灰着是因为还没完成第 2 步。')
+                ? h('p', { style: S.notice }, t('按钮灰着是因为还没完成第 2 步。'))
                 : null,
               h('button', { style: { ...S.button, marginTop: 10, padding: '3px 10px', fontSize: 12 }, onClick: () => setShowAdvanced((value) => !value) },
-                showAdvanced ? '收起高级设置' : '高级设置（分支 / 说明）'),
+                showAdvanced ? '收起高级设置' : t('高级设置（分支 / 说明）')),
               showAdvanced
                 ? h('div', null,
-                  h('label', { style: { display: 'block', margin: '10px 0 4px', fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, `分支（默认 ${status && status.publish ? status.publish.branch : 'main'}）`),
+                  h('label', { style: { display: 'block', margin: '10px 0 4px', fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, tf(t('分支（默认 {0}）'), status && status.publish ? status.publish.branch : 'main')),
                   h('input', { style: S.input, value: publishBranch, placeholder: status && status.publish ? status.publish.branch : 'main', onChange: (event) => setPublishBranch(event.target.value) }),
-                  h('label', { style: { display: 'block', margin: '10px 0 4px', fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, 'Release 说明（可留空）'),
+                  h('label', { style: { display: 'block', margin: '10px 0 4px', fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, t('Release 说明（可留空）')),
                   h('textarea', { style: { ...S.input, minHeight: 70 }, value: publishNotes, onChange: (event) => setPublishNotes(event.target.value) }),
-                  h('p', { style: S.notice }, `发布会在仓库上设置 ${status && status.publish ? status.publish.topic : 'dsh-plugin'} topic，供插件市场索引抓取。`),
+                  h('p', { style: S.notice }, tf(t('发布会在仓库上设置 {0} topic，供插件市场索引抓取。'), status && status.publish ? status.publish.topic : 'dsh-plugin')),
                   h('div', { style: { borderTop: '1px solid var(--dsw-alias-border-l1)', marginTop: 12, paddingTop: 10 } },
                     h('div', { style: { ...S.line, justifyContent: 'space-between' } },
-                      h('strong', { style: { fontSize: 12 } }, '可选：发到 npm（需要 npm 通行密钥）'),
+                      h('strong', { style: { fontSize: 12 } }, t('可选：发到 npm（需要 npm 通行密钥）')),
                       npmState ? h('span', { style: S.badge(npmState.phase === 'ready') }, NPM_PHASE[npmState.phase] || npmState.phase) : null,
                     ),
                     h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 } },
-                      h('button', { style: S.button, disabled: busy === 'npmstate' || !targetOwner, onClick: loadNpmState }, busy === 'npmstate' ? '检查中…' : '检查状态'),
-                      h('button', { style: S.button, disabled: busy === 'npm' || !targetOwner, onClick: runNpmPublish }, busy === 'npm' ? '处理中…' : '生成 workflow 并触发发布'),
+                      h('button', { style: S.button, disabled: busy === 'npmstate' || !targetOwner, onClick: loadNpmState }, busy === 'npmstate' ? '检查中…' : t('检查状态')),
+                      h('button', { style: S.button, disabled: busy === 'npm' || !targetOwner, onClick: runNpmPublish }, busy === 'npm' ? '处理中…' : t('生成 workflow 并触发发布')),
                       npmState && npmState.urls && npmState.urls.secrets
-                        ? h('a', { href: npmState.urls.secrets, target: '_blank', rel: 'noreferrer', style: { ...S.button, textDecoration: 'none', display: 'inline-block' } }, '打开 Secrets 页面')
+                        ? h('a', { href: npmState.urls.secrets, target: '_blank', rel: 'noreferrer', style: { ...S.button, textDecoration: 'none', display: 'inline-block' } }, t('打开 Secrets 页面'))
                         : null,
                       npmState && npmState.urls && npmState.urls.trustedPublisher
-                        ? h('a', { href: npmState.urls.trustedPublisher, target: '_blank', rel: 'noreferrer', style: { ...S.button, textDecoration: 'none', display: 'inline-block' } }, '打开 Trusted Publisher')
+                        ? h('a', { href: npmState.urls.trustedPublisher, target: '_blank', rel: 'noreferrer', style: { ...S.button, textDecoration: 'none', display: 'inline-block' } }, t('打开 Trusted Publisher'))
                         : null,
                     ),
                     npmState && npmState.phase === 'needs-first-publish'
                       ? h('div', null,
-                        h('p', { style: S.warn }, '如果 npm 要求通行密钥而你的手机/电脑连不上：跳过 npm，用上面的「分发（不需要 npm）」。npm 只是额外渠道，不是 DSH 插件的必需项。'),
-                        h('p', { style: S.notice }, '仍然想发 npm 的话，按顺序做：'),
+                        h('p', { style: S.warn }, t('如果 npm 要求通行密钥而你的手机/电脑连不上：跳过 npm，用上面的「分发（不需要 npm）」。npm 只是额外渠道，不是 DSH 插件的必需项。')),
+                        h('p', { style: S.notice }, t('仍然想发 npm 的话，按顺序做：')),
                         h('ol', { style: { ...S.notice, paddingLeft: 20, margin: '4px 0', lineHeight: 1.8 } },
                           (npmState.steps || []).map((step, index) => h('li', { key: index }, step)),
                         ),
                         npmState.fields && npmState.fields.length
                           ? h('div', { style: { border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 8, marginTop: 8, overflow: 'hidden' } },
-                            h('div', { style: { padding: '5px 10px', fontSize: 11, color: 'var(--dsw-alias-label-secondary)', background: 'var(--dsw-alias-bg-layer-2)' } }, 'npm 表单对照表（按顺序从上往下核一遍）'),
+                            h('div', { style: { padding: '5px 10px', fontSize: 11, color: 'var(--dsw-alias-label-secondary)', background: 'var(--dsw-alias-bg-layer-2)' } }, t('npm 表单对照表（按顺序从上往下核一遍）')),
                             npmState.fields.map((field, index) =>
                               h('div', { key: index, style: { display: 'grid', gridTemplateColumns: '1.05fr 1fr', gap: 8, padding: '5px 10px', fontSize: 12, borderTop: '1px solid var(--dsw-alias-border-l1)' } },
                                 h('span', { style: { color: 'var(--dsw-alias-label-secondary)' } }, field.label),
@@ -1470,15 +1545,15 @@ window.__ModuleLoader__.load({
                             ),
                           )
                           : null,
-                        h('p', { style: S.notice }, 'secret 的名字必须是：', h(CopyValue, { value: 'NPM_TOKEN' })),
+                        h('p', { style: S.notice }, t('secret 的名字必须是：'), h(CopyValue, { value: 'NPM_TOKEN' })),
                         npmState.urls && npmState.urls.tokens
-                          ? h('a', { href: npmState.urls.tokens, target: '_blank', rel: 'noreferrer', style: { fontSize: 12, color: 'var(--dsw-alias-brand-primary)' } }, '打开 npm 建 token 页面（已带你的用户名）')
+                          ? h('a', { href: npmState.urls.tokens, target: '_blank', rel: 'noreferrer', style: { fontSize: 12, color: 'var(--dsw-alias-brand-primary)' } }, t('打开 npm 建 token 页面（已带你的用户名）'))
                           : null,
                       )
                       : null,
                     npmState && npmState.phase === 'ready'
                       ? h('div', null,
-                        h('p', { style: S.notice }, '包已在 npm 上。把这些值填进 Trusted Publisher（填一次，以后不需要任何 token）：'),
+                        h('p', { style: S.notice }, t('包已在 npm 上。把这些值填进 Trusted Publisher（填一次，以后不需要任何 token）：')),
                         h('div', null,
                           h(CopyValue, { label: 'Provider', value: npmState.trustedPublisherValues.provider }),
                           h(CopyValue, { label: 'Organization/user', value: npmState.trustedPublisherValues.userOrOrg }),
@@ -1489,32 +1564,32 @@ window.__ModuleLoader__.load({
                       )
                       : null,
                     npmState && npmState.phase === 'needs-workflow'
-                      ? h('p', { style: S.notice }, '包已在 npm 上，但仓库里还没有发布 workflow：点上面的「生成 workflow 并触发发布」即可。')
+                      ? h('p', { style: S.notice }, t('包已在 npm 上，但仓库里还没有发布 workflow：点上面的「生成 workflow 并触发发布」即可。'))
                       : null,
                     npmRun
                       ? h('p', { style: S.notice },
-                        `运行状态：${npmRun.status || 'unknown'}${npmRun.conclusion ? ` / ${npmRun.conclusion}` : ''}`,
-                        npmRun.url ? h('a', { href: npmRun.url, target: '_blank', rel: 'noreferrer', style: { marginLeft: 8, color: 'var(--dsw-alias-brand-primary)' } }, '打开 run') : null,
+                        tf(t('运行状态：{0}{1}'), npmRun.status || 'unknown', npmRun.conclusion ? ` / ${npmRun.conclusion}` : ''),
+                        npmRun.url ? h('a', { href: npmRun.url, target: '_blank', rel: 'noreferrer', style: { marginLeft: 8, color: 'var(--dsw-alias-brand-primary)' } }, t('打开 run')) : null,
                       )
                       : null,
                   ),
                 )
                 : null,
-              h('p', { style: S.notice }, '发布会把目录里的文件提交到这个仓库，建一个 v<版本> 的 Release，并检查是否已被市场收录。不会执行 npm install 或仓库里的任何脚本；同一版本重跑不会产生第二个 Release。'),
+              h('p', { style: S.notice }, t('发布会把目录里的文件提交到这个仓库，建一个 v<版本> 的 Release，并检查是否已被市场收录。不会执行 npm install 或仓库里的任何脚本；同一版本重跑不会产生第二个 Release。')),
             ),
             h(PreflightView, { report }),
             h(StepsView, { job }),
             h('div', { style: S.card },
-              h('strong', { style: { fontSize: 13 } }, '分发（不需要 npm）'),
-              h('p', { style: S.notice }, '把插件打包成 .tgz 挂到这次 Release 上，并给出钉住提交的 git 地址。Market 索引用的也是同一个 git 源，所以 Discover 安装同样不需要 npm。'),
+              h('strong', { style: { fontSize: 13 } }, t('分发（不需要 npm）')),
+              h('p', { style: S.notice }, t('把插件打包成 .tgz 挂到这次 Release 上，并给出钉住提交的 git 地址。Market 索引用的也是同一个 git 源，所以 Discover 安装同样不需要 npm。')),
               h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
-                h('button', { style: S.primary, disabled: busy === 'asset' || !targetOwner, onClick: makeReleaseAsset }, busy === 'asset' ? '打包中…' : '打包并挂到 Release'),
-                h('button', { style: S.button, disabled: busy === 'readiness' || !targetOwner, onClick: checkReadiness }, busy === 'readiness' ? '检查中…' : '检查能否上 dshmarket'),
+                h('button', { style: S.primary, disabled: busy === 'asset' || !targetOwner, onClick: makeReleaseAsset }, busy === 'asset' ? '打包中…' : t('打包并挂到 Release')),
+                h('button', { style: S.button, disabled: busy === 'readiness' || !targetOwner, onClick: checkReadiness }, busy === 'readiness' ? '检查中…' : t('检查能否上 dshmarket')),
               ),
               readiness
                 ? h('div', { style: { marginTop: 8 } },
                   h('div', { style: { ...S.line, justifyContent: 'space-between' } },
-                    h('strong', { style: { fontSize: 12 } }, readiness.ready ? '可以提交到 dshmarket 了' : '还有阻断项未满足'),
+                    h('strong', { style: { fontSize: 12 } }, readiness.ready ? '可以提交到 dshmarket 了' : t('还有阻断项未满足')),
                     h('span', { style: S.badge(readiness.ready) }, readiness.ready ? 'ready' : 'blocked'),
                   ),
                   readiness.checks.map((item) =>
@@ -1524,17 +1599,17 @@ window.__ModuleLoader__.load({
                     ),
                   ),
                   readiness.entry && readiness.entry.tarball
-                    ? h(CopyValue, { label: '条目字段 tarball：', value: readiness.entry.tarball })
+                    ? h(CopyValue, { label: t('条目字段 tarball：'), value: readiness.entry.tarball })
                     : null,
                 )
                 : null,
               releaseAsset
                 ? h('div', null,
                   releaseAsset.asset && releaseAsset.asset.uploaded
-                    ? h('p', { style: S.notice }, `已上传 ${releaseAsset.asset.name}（${Math.round(releaseAsset.asset.size / 1024)} KB）：`,
-                        h('a', { href: releaseAsset.asset.url, target: '_blank', rel: 'noreferrer', style: { marginLeft: 6, color: 'var(--dsw-alias-brand-primary)' } }, '下载'))
-                    : h('p', { style: S.warn }, `上传失败：${releaseAsset.asset ? releaseAsset.asset.reason : '未知原因'}`),
-                  releaseAsset.gitInstall ? h(CopyValue, { label: 'git 安装地址：', value: releaseAsset.gitInstall }) : null,
+                    ? h('p', { style: S.notice }, tf(t('已上传 {0}（{1} KB）：'), releaseAsset.asset.name, Math.round(releaseAsset.asset.size / 1024)),
+                        h('a', { href: releaseAsset.asset.url, target: '_blank', rel: 'noreferrer', style: { marginLeft: 6, color: 'var(--dsw-alias-brand-primary)' } }, t('下载')))
+                    : h('p', { style: S.warn }, tf(t('上传失败：{0}'), releaseAsset.asset ? releaseAsset.asset.reason : '未知原因')),
+                  releaseAsset.gitInstall ? h(CopyValue, { label: t('git 安装地址：'), value: releaseAsset.gitInstall }) : null,
                 )
                 : null,
             ),
@@ -1544,19 +1619,19 @@ window.__ModuleLoader__.load({
         tab === 'market'
           ? h('div', null,
             h('div', { style: S.card },
-              h('label', { style: { display: 'block', fontSize: 12, color: 'var(--dsw-alias-label-secondary)', marginBottom: 4 } }, '包名（npm 名，如 dsh-my-plugin）'),
+              h('label', { style: { display: 'block', fontSize: 12, color: 'var(--dsw-alias-label-secondary)', marginBottom: 4 } }, t('包名（npm 名，如 dsh-my-plugin）')),
               h('input', { style: S.input, value: probeName, placeholder: 'dsh-my-plugin', onChange: (event) => setProbeName(event.target.value) }),
-              h('label', { style: { display: 'block', fontSize: 12, color: 'var(--dsw-alias-label-secondary)', margin: '10px 0 4px' } }, '版本号（探测 Release 用；体检后自动填入 package.json 的版本）'),
+              h('label', { style: { display: 'block', fontSize: 12, color: 'var(--dsw-alias-label-secondary)', margin: '10px 0 4px' } }, t('版本号（探测 Release 用；体检后自动填入 package.json 的版本）')),
               h('input', { style: S.input, value: probeVersion, placeholder: '0.1.0', onChange: (event) => setProbeVersion(event.target.value) }),
-              h('p', { style: S.notice }, `仓库取自发布页：${targetOwner ? `${targetOwner}/${repoTarget || '?'}` : '未连接账号（GitHub 侧两项会跳过）'}。探测失败一律记作「未知」，不判为未收录；收录通常滞后 1–2 天。`),
+              h('p', { style: S.notice }, tf(t('仓库取自发布页：{0}。探测失败一律记作「未知」，不判为未收录；收录通常滞后 1–2 天。'), targetOwner ? `${targetOwner}/${repoTarget || '?'}` : '未连接账号（GitHub 侧两项会跳过）')),
               h('div', { style: { display: 'flex', gap: 8, marginTop: 8 } },
-                h('button', { style: S.button, disabled: busy === 'probe', onClick: runProbe }, busy === 'probe' ? '探测中…' : '探测'),
+                h('button', { style: S.button, disabled: busy === 'probe', onClick: runProbe }, busy === 'probe' ? '探测中…' : t('探测')),
               ),
             ),
             probe
               ? h('div', { style: S.card },
                 h('div', { style: { ...S.line, justifyContent: 'space-between' } },
-                  h('strong', { style: { fontSize: 13 } }, '探测结果'),
+                  h('strong', { style: { fontSize: 13 } }, t('探测结果')),
                   h('span', { style: S.badge(probe.summary === 'listed') }, PROBE_STATE[probe.summary] || probe.summary),
                 ),
                 probe.results.map((item) =>
@@ -1569,33 +1644,33 @@ window.__ModuleLoader__.load({
               )
               : null,
             h('div', { style: S.card },
-              h('strong', { style: { fontSize: 13 } }, '自建市场索引'),
-              h('p', { style: S.notice }, '在仓库里生成 format-1 的 market/index.json（Git 源 + 当前提交），你把自己的这个地址加进 DSH 插件市场源后，Discover 里就能直接看到并安装。'),
+              h('strong', { style: { fontSize: 13 } }, t('自建市场索引')),
+              h('p', { style: S.notice }, t('在仓库里生成 format-1 的 market/index.json（Git 源 + 当前提交），你把自己的这个地址加进 DSH 插件市场源后，Discover 里就能直接看到并安装。')),
               h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
-                h('button', { style: S.button, disabled: busy === 'index' || !targetOwner, onClick: makeMarketIndex }, busy === 'index' ? '生成中…' : '生成 / 更新市场索引'),
-                h('button', { style: S.primary, disabled: busy === 'attach', onClick: attachMarket }, busy === 'attach' ? '写入中…' : '一键加入 DSH 市场源'),
+                h('button', { style: S.button, disabled: busy === 'index' || !targetOwner, onClick: makeMarketIndex }, busy === 'index' ? '生成中…' : t('生成 / 更新市场索引')),
+                h('button', { style: S.primary, disabled: busy === 'attach', onClick: attachMarket }, busy === 'attach' ? '写入中…' : t('一键加入 DSH 市场源')),
               ),
               marketAttach
                 ? marketAttach.attached
-                  ? h('p', { style: S.notice }, `已加入市场源：${marketAttach.url}${marketAttach.added ? '' : '（原本已在列表里）'}。打开设置 → 插件 → 发现即可看到。`)
+                  ? h('p', { style: S.notice }, tf(t('已加入市场源：{0}{1}。打开设置 → 插件 → 发现即可看到。'), marketAttach.url, marketAttach.added ? '' : '（原本已在列表里）'))
                   : h('div', null,
-                    h('p', { style: S.warn }, marketAttach.reason || '没能自动写入市场源'),
-                    marketAttach.url ? h(CopyValue, { label: '手动添加这个地址：', value: marketAttach.url }) : null,
+                    h('p', { style: S.warn }, marketAttach.reason || t('没能自动写入市场源')),
+                    marketAttach.url ? h(CopyValue, { label: t('手动添加这个地址：'), value: marketAttach.url }) : null,
                     marketAttach.manual ? h('p', { style: S.notice }, marketAttach.manual) : null,
                   )
                 : null,
               marketIndex
                 ? h('div', null,
-                  h('p', { style: S.notice }, '本机可用地址（raw / CDN 在你的网络里不通时用这个，加进 DSH 市场源）：',
+                  h('p', { style: S.notice }, t('本机可用地址（raw / CDN 在你的网络里不通时用这个，加进 DSH 市场源）：'),
                     h('br'),
                     h('span', { style: { color: 'var(--dsw-alias-brand-primary)', overflowWrap: 'anywhere' } },
                       `${typeof window !== 'undefined' ? window.location.origin : ''}${marketIndex.localUrl || ''}`),
                   ),
-                  h('p', { style: S.notice }, '公开地址（分享给别人用）：',
+                  h('p', { style: S.notice }, t('公开地址（分享给别人用）：'),
                     h('br'),
                     h('span', { style: { color: 'var(--dsw-alias-brand-primary)', overflowWrap: 'anywhere' } }, marketIndex.url),
                   ),
-                  h('p', { style: S.notice }, `安装标识：${marketIndex.installSpec}`),
+                  h('p', { style: S.notice }, tf(t('安装标识：{0}'), marketIndex.installSpec)),
                 )
                 : null,
             ),
@@ -1633,14 +1708,15 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots'],
       apply(ctx) {
+        ctx.effect(() => installLocale(ctx), 'github-console: locale')
         ctx.slots.inject('sidebar.panellist', () =>
-          ctx.slots.register({ name: 'sidebar.panellist', id: 'github-console', order: 31, label: 'GitHub 控制台' }, SidebarIcon),
+          ctx.slots.register({ name: 'sidebar.panellist', id: 'github-console', order: 31, label: t('GitHub 控制台') }, SidebarIcon),
         )
         ctx.slots.inject('main', () =>
           ctx.slots.register({ name: 'main', key: 'github-console' }, Page),
         )
         ctx.slots.inject('settings.section', () =>
-          ctx.slots.register({ name: 'settings.section', id: 'github-console', order: 31, label: 'GitHub 控制台' }, Console),
+          ctx.slots.register({ name: 'settings.section', id: 'github-console', order: 31, label: t('GitHub 控制台') }, Console),
         )
         ctx.slots.inject('settings.section.icon', () =>
           ctx.slots.register({ name: 'settings.section.icon', id: 'github-console' }, SettingsIcon),

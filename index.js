@@ -25,7 +25,7 @@ import { promises as dnsPromises, Resolver } from 'node:dns'
 import { capabilityFor, isDeniedFile, isProtectedRemotePath, marketIndexDocument, unzipEntries } from './lib/pure.mjs'
 import { collectFiles } from './lib/collect.mjs'
 
-const PLUGIN_VERSION = '0.7.3'
+const PLUGIN_VERSION = '0.8.0'
 const APP_CRED = 'github-console/app'
 const INSTALL_CRED = 'github-console/install'
 const BRIDGE_CRED = 'github-console/bridge'
@@ -3940,6 +3940,17 @@ export function apply(ctx, rawConfig) {
           }
         } catch (failure) {
           sendHtml(response, 200, '检查失败', errorMessage(failure))
+        }
+        return
+      }
+      if (url.pathname === `${PREFIX}/locale/panel-en.json`) {
+        // UI copy for the Client locale service; no secrets, so no bearer.
+        try {
+          const file = await fs.readFile(path.join(PLUGIN_DIR, 'locale', 'panel-en.json'), 'utf8')
+          response.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-cache' })
+          response.end(file)
+        } catch {
+          sendJson(response, 404, { error: 'no dictionary' })
         }
         return
       }

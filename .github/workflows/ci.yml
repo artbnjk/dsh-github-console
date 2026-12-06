@@ -15,5 +15,7 @@ jobs:
           node-version: '22'
       - name: Bundle consistency
         run: node scripts/check.mjs
+      - name: i18n coverage
+        run: node scripts/check-i18n.mjs
       - name: Unit tests
         run: node --test test/pure.test.mjs test/collect.test.mjs
