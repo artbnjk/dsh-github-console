@@ -25,12 +25,12 @@
       },
       "versions": [
         {
-          "version": "0.8.1",
-          "publishTimestamp": 1796574959,
+          "version": "0.8.2",
+          "publishTimestamp": 1796575165,
           "source": {
             "type": "git",
             "url": "https://github.com/artbnjk/dsh-github-console",
-            "commit": "6097f17515fbea558374b65886e8b0029bb6e75d"
+            "commit": "34469061b5b2938e5b2ddd11f2a5ed01a854ca63"
           },
           "engines": {
             "dsh": ">=0.2.1-rc.4"
