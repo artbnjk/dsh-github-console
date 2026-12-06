@@ -7,7 +7,8 @@ DSH 的 GitHub 插件：在你自己的账号下注册一个私有 GitHub App，
 - 左侧栏「**GitHub 控制台**」页签 → 主面板（状态 / 仓库 / 收件箱 / 发布 / 市场）
 - 设置页同名分区 → 同一个面板
 - 仓库页可以打开文件、点「编辑」直接提交到默认分支（带 sha 冲突保护，不自动开 PR）
-- Agent 工具（21 个）：`plugin_discover`、`gh_status`、`gh_auth`、`gh_repos`、`gh_tree`、`gh_file_read`、`gh_file_write`、`gh_issues`、`gh_issue_create`、`gh_issue_comment`、`gh_pulls`、`gh_pull_create`、`gh_pull_merge`、`gh_actions`、`gh_actions_rerun`、`plugin_preflight`、`plugin_publish`、`plugin_publish_status`、`plugin_npm_publish`、`plugin_market_index`、`plugin_market_probe`
+- Agent 工具（**38 个**，由代码生成核对）：gh_status, gh_auth, gh_audit, gh_repos, gh_tree, gh_file_read, gh_file_write, gh_issues, gh_issue_create, gh_issue_comment, gh_pulls, gh_pull_create, gh_pull_merge, gh_pull_detail, gh_pull_comment, gh_pull_review, gh_issue_update, gh_actions, gh_actions_rerun, gh_actions_log, gh_workflows, gh_workflow_dispatch, gh_notifications, gh_notifications_read, gh_code_search, gh_releases, gh_commits, gh_compare, plugin_discover, plugin_preflight, plugin_publish, plugin_publish_status, plugin_release_asset, plugin_npm_publish, plugin_market_index, plugin_market_attach, plugin_market_probe, plugin_market_readiness
+- 连接方式 5 种：GitHub App 安装、App 用户授权（OAuth 回调）、**设备码授权（Device Flow）**、个人访问令牌、环境变量
 
 ## 第一次打开：不需要先登录
 
@@ -85,18 +86,21 @@ manifest 的三步必须在 **1 小时**内完成，`state` 一次性、5 分钟
 - 仓库/包里没有任何硬编码密钥；每个用户注册的是自己的 App。
 - 撤销：面板「清除本地 App 凭据」删本机记录；App 本身到 GitHub → Settings → Applications 删除。
 
-## 连接方式（三选一，面板里切换）
+## 连接方式（五选一，面板里切换）
 
 | 方式 | 怎么连 | 能做什么 | 代价 |
 |---|---|---|---|
-| **GitHub App**（默认） | 注册 → 安装 → 选 installation | 仓库读写、PR、Issue、Actions、Workflows、管理；**拿不到通知与代码搜索** | 1 小时安装令牌，最安全 |
+| **GitHub App**（默认） | 注册 → 安装 → 选 installation | 仓库读写、PR、Issue、Actions、Workflows；**拿不到通知与代码搜索** | 1 小时安装令牌，最安全 |
+| **设备码授权**（推荐补全） | App 设置里勾 Enable Device Flow → 面板点「设备码授权」→ 输 8 位码 | 在 App 权限之上再加用户级身份：**代码搜索可用**；通知不可用（见下） | 8 小时用户令牌，到期自动续 |
+| **App 用户授权（OAuth 回调）** | App 设置里登记回调 URL `http://127.0.0.1:<端口>/github-console/oauth/callback` → 面板授权 | 同设备码 | 端口变了要重新登记，不如设备码省事 |
 | **个人访问令牌（PAT）** | 面板粘贴，存进凭据服务，只显示末四位 | 用户级能力全开（含通知、代码搜索、个人仓建仓） | 长期令牌，建议 fine-grained + 有效期 |
 | **环境变量** | 配置 `patEnvName`（默认 `GITHUB_TOKEN`），值不落盘 | 同 PAT | 你自己管理变量 |
 
-- 选择存进 `github-console/active`，切换不会丢另一种连接的凭据；`authMode` 可固定成 `app|pat|env`。
+- 选择存进 `github-console/active`，切换不会丢另一种连接的凭据；`authMode` 可固定成 `app|oauth|pat|env`。
+- **通知只有 PAT / 环境变量能读**：GitHub 不对 GitHub App 令牌（含 App 用户令牌）开放 `/notifications`，实测返回 `Resource not accessible by integration`。
 - 面板「状态 → 连接方式」显示**能力矩阵**（代码读写 / PR / Issue / Actions / Workflow / 管理 / 通知 / 代码搜索），灰度即代表当前连接做不到。
-- **只读降级**：`readOnly: true`，或当前连接没有写权限时，所有写操作被拒绝并说明原因。
-- **审计留痕**：写操作追加到 `$DSH_HOME/storages/dsh-github-console/audit.ndjson`（时间、动作、账号、目标、结果），可用 `gh_audit` 或面板查看。
+- **只读降级**：`readOnly: true` 时，**任何**写请求（面板路由或 Agent 工具）都在唯一出口 `gh.call()` 被拒绝并留痕，不依赖各工具自觉。
+- **审计留痕**：每个写请求（方法 + 路径 + 连接类型 + 结果）追加到 `$DSH_HOME/storages/dsh-github-console/audit.ndjson`，被拒绝的写同样留痕，可用 `gh_audit` 或面板查看。
 
 ## 发布一个插件
 
@@ -139,7 +143,8 @@ manifest 的三步必须在 **1 小时**内完成，`state` 一次性、5 分钟
 ## 已知限制
 
 - **个人仓库创建不在 API 内**：GitHub App 安装令牌结构上无法调用 `POST /user/repos`。请先建仓，或建空仓后让插件推送。
-- 不做 npm publish、不提交市场 PR：市场收录靠爬虫刷新。
+- **不在本机执行 npm**：npm 发布通过 GitHub Actions + Trusted Publisher（OIDC）完成；本机没有任何 npm 调用，也不保存 npm 令牌。
+- 不自动提交第三方市场 PR：awesome-dsh-plugin 的条目录入仍需你提一次 PR（面板可生成条目字段）。
 - 不接收 webhook（本地无公网入口），收件箱是拉取式。
 - 只处理单个 installation；多账号需在面板里切换。
 - 合并 PR / 重跑 CI 需要显式 `confirm: true`；它们不会走宿主的审批弹窗。

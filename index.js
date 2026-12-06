@@ -23,7 +23,7 @@ import zlib from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import { promises as dnsPromises, Resolver } from 'node:dns'
 
-const PLUGIN_VERSION = '0.5.0'
+const PLUGIN_VERSION = '0.6.0'
 const APP_CRED = 'github-console/app'
 const INSTALL_CRED = 'github-console/install'
 const BRIDGE_CRED = 'github-console/bridge'
@@ -52,6 +52,23 @@ for (const key of [APP_CRED, INSTALL_CRED, BRIDGE_CRED, INDEX_CRED, PAT_CRED, AU
 // Only machine-local or VCS internals are skipped: a bundle's runtime entry can
 // legitimately live in lib/ or dist/, so those must be published.
 const SKIP_DIRS = new Set(['node_modules', '.git', '.pnpm-store', '.cache', '.turbo'])
+// Files that must never be published by default, matched by name so the check
+// does not depend on the file's content format.
+const DENY_FILE_PATTERNS = [
+  /^\.env(\..+)?$/i,
+  /^\.npmrc$/i,
+  /^\.netrc$/i,
+  /^\.aws$/i,
+  /\.(pem|key|p12|pfx|jks|keystore|ppk)$/i,
+  /^id_(rsa|dsa|ecdsa|ed25519)(\.pub)?$/i,
+  /^credentials(\.json)?$/i,
+  /^\.?secrets?(\..+)?$/i,
+]
+
+function isDeniedFile(filePath) {
+  const name = String(filePath).split('/').pop()
+  return DENY_FILE_PATTERNS.some((pattern) => pattern.test(name) || pattern.test(filePath))
+}
 const SECRET_PATTERNS = [
   ['GitHub token', /\b(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})\b/],
   ['private key', /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
@@ -518,7 +535,11 @@ function createTransport(cfg) {
     const failures = []
     // One transient timeout must not fail a publish: retry the whole route set
     // a couple of times, re-probing the proxy so one that just came up is seen.
-    const backoff = [0, 800, 2500]
+    // Only idempotent requests are retried: a POST that timed out may already
+    // have created the issue/comment, and a blind retry duplicates it.
+    const methodText = String(options.method || 'GET').toUpperCase()
+    const idempotent = methodText === 'GET' || methodText === 'HEAD' || methodText === 'PUT' || methodText === 'OPTIONS'
+    const backoff = idempotent ? [0, 800, 2500] : [0]
     for (let round = 0; round < backoff.length; round++) {
       if (backoff[round]) await new Promise((resolve) => setTimeout(resolve, backoff[round]))
       const proxy = await detectProxy(round > 0)
@@ -797,8 +818,46 @@ function createGithub(ctx, cfg, transport) {
     return `${signingInput}.${signature}`
   }
 
+  /** Which capability a write to this path needs; coarse but conservative. */
+  function capabilityFor(pathname, method) {
+    if (method === 'GET' || method === 'HEAD') return ''
+    if (/\/actions\/workflows\/[^/]+\/dispatches|\/actions\/runs\/[^/]+\/rerun/.test(pathname)) return 'workflowsWrite'
+    if (/\/actions\//.test(pathname)) return 'actionsWrite'
+    if (/\/issues(\/|$)/.test(pathname)) return 'issueWrite'
+    if (/\/pulls(\/|$)/.test(pathname)) return 'pullWrite'
+    if (/\/topics/.test(pathname)) return 'adminWrite'
+    return 'repoWrite'
+  }
+
   async function call(pathname, options = {}) {
     const { method = 'GET', body, auth = 'auto', headers = {}, rawBody = false } = options
+    // The single exit for every GitHub request: readOnly and capability checks
+    // live here so no caller (tool or route) can bypass them, and every write
+    // leaves one audit record.
+    const isWrite = method !== 'GET' && method !== 'HEAD'
+    let writeAuth = null
+    if (isWrite) {
+      if (cfg.readOnly) {
+        await appendAudit({ action: `${method} ${pathname}`, ok: false, detail: 'readOnly' })
+        throw new GhError(403, 'READ_ONLY', '只读模式已开启（readOnly: true），写操作已拒绝')
+      }
+      const needed = capabilityFor(pathname, method)
+      if (needed && auth === 'auto') {
+        const current = await resolveAuth()
+        if (current.kind !== 'none') {
+          writeAuth = current
+          const capabilities = capabilitiesOf(current)
+          if (!capabilities[needed]) {
+            await appendAudit({ action: `${method} ${pathname}`, ok: false, detail: `missing ${needed}` })
+            throw new GhError(
+              403,
+              'NO_CAPABILITY',
+              `当前连接（${current.kind}）没有 ${needed} 权限：到「状态 → 连接方式」换一个带写权限的连接`,
+            )
+          }
+        }
+      }
+    }
     const init = { method, headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...headers } }
     if (auth === 'app') {
       const app = await readApp()
@@ -880,7 +939,22 @@ function createGithub(ctx, cfg, transport) {
         code === 'RATE_LIMITED' && reset
           ? `（限流重置于 ${new Date(Number(reset) * 1000).toLocaleString()}）`
           : ''
+      if (isWrite) {
+        await appendAudit({
+          action: `${method} ${pathname}`,
+          ok: false,
+          detail: `${response.status} ${code}`,
+          account: writeAuth ? writeAuth.kind : '',
+        })
+      }
       throw new GhError(response.status, code, `${message}${suffix}`, data)
+    }
+    if (isWrite) {
+      await appendAudit({
+        action: `${method} ${pathname}`,
+        ok: true,
+        account: writeAuth ? writeAuth.kind : '',
+      })
     }
     return data
   }
@@ -1864,7 +1938,11 @@ function createGithub(ctx, cfg, transport) {
 
   async function runLog(owner, name, runId, tailLines = 120) {
     const repo = repoPath(owner, name)
-    const token = await installationToken()
+    // A log download is a read of the run, so it must work with any connection,
+    // not only an App installation token.
+    const current = await resolveAuth()
+    const token = current.kind === 'app' ? await installationToken() : current.token
+    if (!token) throw new GhError(401, 'AUTH_MISSING', '还没有可用的 GitHub 连接')
     // The archive answers 302 to a signed objects.githubusercontent.com URL, and
     // both hosts are hijacked on some machines, so follow the redirect through
     // the same resilient transport instead of global fetch.
@@ -2011,8 +2089,10 @@ async function exists(target) {
 
 async function collectFiles(root, budget) {
   const files = []
+  const denied = []
   let total = 0
   let skipped = 0
+  let truncated = false
   async function walk(dir) {
     let entries = []
     try {
@@ -2020,8 +2100,13 @@ async function collectFiles(root, budget) {
     } catch {
       return
     }
+    entries.sort((a, b) => a.name.localeCompare(b.name))
     for (const entry of entries) {
-      if (files.length >= 300) return
+      if (files.length >= 300) {
+        // Stop scanning and say so, instead of silently dropping the rest.
+        truncated = true
+        return
+      }
       const full = path.join(dir, entry.name)
       if (entry.isDirectory()) {
         if (SKIP_DIRS.has(entry.name)) continue
@@ -2029,6 +2114,12 @@ async function collectFiles(root, budget) {
         continue
       }
       if (!entry.isFile()) continue
+      const relative = path.relative(root, full).split(path.sep).join('/')
+      // Credential-bearing files are refused by name before any content scan.
+      if (isDeniedFile(relative)) {
+        denied.push(relative)
+        continue
+      }
       const stat = await fs.stat(full).catch(() => null)
       if (!stat) continue
       if (stat.size > 1024 * 1024) {
@@ -2041,11 +2132,16 @@ async function collectFiles(root, budget) {
       }
       const content = await fs.readFile(full)
       total += content.length
-      files.push({ path: path.relative(root, full).split(path.sep).join('/'), content })
+      files.push({
+        path: relative,
+        content,
+        // Preserve the executable bit so bin/*.sh survive the round trip.
+        mode: stat.mode & 0o111 ? '100755' : '100644',
+      })
     }
   }
   await walk(root)
-  return { files, total, skipped }
+  return { files, total, skipped, denied, truncated }
 }
 
 function findSecrets(files) {
@@ -2082,7 +2178,8 @@ async function preflight(dir, gh, cfg) {
 
   let pkg = null
   try {
-    pkg = JSON.parse(await fs.readFile(packagePath, 'utf8'))
+    // Strip a UTF-8 BOM: several Windows editors write one and JSON.parse rejects it.
+    pkg = JSON.parse((await fs.readFile(packagePath, 'utf8')).replace(/^\uFEFF/, ''))
     add('package.json', 'pass', 'package.json 可解析', `${pkg.name || '未命名'}@${pkg.version || '?'}`)
   } catch (error) {
     add('package.json', 'block', 'package.json 不是合法 JSON', errorMessage(error))
@@ -2132,6 +2229,19 @@ async function preflight(dir, gh, cfg) {
   }
 
   const collected = await collectFiles(root, cfg.maxPushBytes)
+  if (collected.denied.length) {
+    add(
+      'denied-files',
+      'block',
+      `发现 ${collected.denied.length} 个不应发布的敏感文件`,
+      `${collected.denied.slice(0, 6).join(', ')}（按文件名拦截，不依赖内容格式）`,
+    )
+  } else {
+    add('denied-files', 'pass', '没有 .env / .npmrc / 私钥类文件', '')
+  }
+  if (collected.truncated) {
+    add('files', 'block', '文件数超过 300，已中止', '请先排除 dist/ 等生成物，或分批发布')
+  }
   const secrets = findSecrets(collected.files)
   if (secrets.length) {
     add(
@@ -2153,23 +2263,30 @@ async function preflight(dir, gh, cfg) {
   }
   if (hardPaths.length) add('local-paths', 'warn', '代码里出现本机绝对路径', hardPaths.slice(0, 5).join(', '))
 
-  add('files', 'info', `待推送 ${collected.files.length} 个文件`, fmtBytes(collected.total) + (collected.skipped ? `（跳过 ${collected.skipped} 个大文件）` : ''))
+  add(
+    'files',
+    collected.truncated ? 'block' : 'info',
+    `待推送 ${collected.files.length} 个文件`,
+    fmtBytes(collected.total) +
+      (collected.skipped ? `（跳过 ${collected.skipped} 个大文件）` : '') +
+      (collected.truncated ? '（已达到 300 个上限）' : ''),
+  )
 
   if (gh) {
     try {
-      const response = await fetch(`https://registry.npmjs.org/${encodeURIComponent(pkg.name)}`)
-      if (response.status === 200) {
-        const data = await response.json()
+      const probe = await httpGetJson(`https://registry.npmjs.org/${encodeURIComponent(pkg.name)}`)
+      if (probe.status === 200) {
+        const data = JSON.parse(probe.text || '{}')
         const latest = data['dist-tags'] ? data['dist-tags'].latest : ''
         if (latest === pkg.version) {
           add('npm', 'block', 'npm 上已存在同名同版本', `${pkg.name}@${latest}`)
         } else {
           add('npm', 'info', 'npm 上已存在该包', `latest ${latest}`)
         }
-      } else if (response.status === 404) {
+      } else if (probe.status === 404) {
         add('npm', 'pass', 'npm 上没有同名包', pkg.name)
       } else {
-        add('npm', 'info', 'npm 查询未确认', `HTTP ${response.status}`)
+        add('npm', 'info', 'npm 查询未确认', `HTTP ${probe.status}`)
       }
     } catch (error) {
       add('npm', 'info', 'npm 查询失败', errorMessage(error))
@@ -2262,9 +2379,29 @@ async function pushFiles(gh, owner, name, branch, files, message) {
     }
 
     stage = 'create-tree'
-    const treeBody = {
-      tree: files.map((file, index) => ({ path: file.path, mode: '100644', type: 'blob', sha: blobs[index] })),
+    const entries = files.map((file, index) => ({
+      path: file.path,
+      // Keep executable files executable; everything else stays 100644.
+      mode: file.mode || '100644',
+      type: 'blob',
+      sha: blobs[index],
+    }))
+    let deleted = 0
+    if (baseTreeSha) {
+      // A tree with base_tree is a patch: without explicit `sha: null` entries,
+      // files deleted locally stay in the repository forever.
+      stage = 'diff-remote-tree'
+      const remote = await gh.call(`${repo}/git/trees/${baseTreeSha}?recursive=1`).catch(() => null)
+      const remotePaths =
+        remote && Array.isArray(remote.tree) ? remote.tree.filter((item) => item.type === 'blob').map((item) => item.path) : []
+      const local = new Set(files.map((file) => file.path))
+      const stale = remotePaths.filter((filePath) => !local.has(filePath) && !isDeniedFile(filePath))
+      deleted = stale.length
+      for (const filePath of stale) {
+        entries.push({ path: filePath, mode: '100644', type: 'blob', sha: null })
+      }
     }
+    const treeBody = { tree: entries }
     if (baseTreeSha) treeBody.base_tree = baseTreeSha
     const tree = await gh.call(`${repo}/git/trees`, { method: 'POST', body: treeBody })
 
@@ -2285,7 +2422,7 @@ async function pushFiles(gh, owner, name, branch, files, message) {
         body: { ref: `refs/heads/${branch}`, sha: commit.sha },
       })
     }
-    return { commit: commit.sha, files: files.length, branch, firstCommit: bootstrapped }
+    return { commit: commit.sha, files: files.length, branch, firstCommit: bootstrapped, deleted }
   } catch (error) {
     // Naming the failed stage turns "Git Repository is empty." into something
     // actionable instead of a single opaque message.
@@ -2586,9 +2723,25 @@ async function ensurePublishWorkflow(gh, owner, repo, branch, workflowFile) {
 
 async function dispatchWorkflow(gh, owner, repo, workflowFile, ref, inputs) {
   const body = inputs && Object.keys(inputs).length ? { ref, inputs } : { ref }
-  await gh.call(
-    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/workflows/${encodeURIComponent(workflowFile)}/dispatches`,
-    { method: 'POST', body },
+  const url = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/workflows/${encodeURIComponent(workflowFile)}/dispatches`
+  // GitHub indexes a new or changed workflow file within seconds; until then the
+  // dispatch answers 404 "No workflow found". Retry only that case.
+  let lastError = null
+  for (const wait of [0, 1000, 2000, 4000, 8000]) {
+    if (wait) await new Promise((resolve) => setTimeout(resolve, wait))
+    try {
+      await gh.call(url, { method: 'POST', body })
+      return { dispatched: true, attempts: wait ? wait : 1 }
+    } catch (error) {
+      if (error.status !== 404) throw error
+      lastError = error
+    }
+  }
+  throw new GhError(
+    404,
+    'WORKFLOW_NOT_FOUND',
+    `${workflowFile} 已提交但 GitHub 尚未索引它；稍等几秒再点一次即可`,
+    { cause: lastError ? lastError.message : '' },
   )
 }
 
@@ -2616,18 +2769,28 @@ async function waitForWorkflowRun(gh, owner, repo, workflowFile, sinceMs, timeou
   return last ? { ...last, status: 'timeout' } : { status: 'unknown', url: null }
 }
 
-function marketIndexDocument({ pkg, owner, repo, commit, entryTitle, entryDescription }) {
+function marketIndexDocument({ pkg, owner, repo, commit, entryTitle, entryDescription, iconPath, previous, entries }) {
   const repositoryUrl = `https://github.com/${owner}/${repo}`
+  const relativeIcon = iconPath ? `../${String(iconPath).replace(/^\.\//, '')}` : '../icon.svg'
   const engines =
     pkg.engines && typeof pkg.engines.dsh === 'string' && pkg.engines.dsh.trim() && !pkg.engines.dsh.startsWith('workspace:')
       ? { dsh: pkg.engines.dsh.trim() }
       : {}
+  // Keep the timestamp stable for a version that is already indexed, so a
+  // re-generated index does not look like a new release.
+  const previousVersion =
+    previous && Array.isArray(previous.plugins)
+      ? previous.plugins.find((item) => item && item.name === pkg.name)
+      : undefined
+  const previousTimestamp =
+    previousVersion && Array.isArray(previousVersion.versions)
+      ? (previousVersion.versions.find((item) => item && item.version === pkg.version) || {}).publishTimestamp
+      : undefined
   const plugin = {
     name: pkg.name,
     title: entryTitle || pkg.name,
     description: entryDescription || pkg.description || pkg.name,
-    // Resolved against the index URL, so the icon ships with the repository.
-    icon: '../icon.svg',
+    icon: relativeIcon,
     author: owner,
     repository: { url: repositoryUrl },
     metadata: {
@@ -2636,24 +2799,54 @@ function marketIndexDocument({ pkg, owner, repo, commit, entryTitle, entryDescri
     versions: [
       {
         version: pkg.version,
-        publishTimestamp: Math.floor(Date.now() / 1000),
+        publishTimestamp: Number.isInteger(previousTimestamp) ? previousTimestamp : Math.floor(Date.now() / 1000),
         source: { type: 'git', url: repositoryUrl, commit },
         engines,
       },
     ],
   }
   if (pkg.homepage && /^https?:\/\//.test(pkg.homepage)) plugin.homepage = pkg.homepage
+  // Optional extra entries let one repository index several installable plugins.
+  const extra = Array.isArray(entries)
+    ? entries
+        .filter((item) => item && typeof item.name === 'string' && item.name)
+        .map((item) => ({
+          name: item.name,
+          title: item.title || item.name,
+          description: item.description || item.name,
+          icon: item.icon ? `../${String(item.icon).replace(/^\.\//, '')}` : relativeIcon,
+          author: owner,
+          repository: { url: repositoryUrl },
+          metadata: { keywords: [] },
+          versions: [
+            {
+              version: item.version || pkg.version,
+              publishTimestamp: Number.isInteger(item.publishTimestamp)
+                ? item.publishTimestamp
+                : Math.floor(Date.now() / 1000),
+              source: {
+                type: 'git',
+                url: repositoryUrl,
+                commit: item.commit || commit,
+                ...(item.path ? { path: item.path } : {}),
+              },
+              engines,
+            },
+          ],
+        }))
+    : []
   return {
     format: 1,
     title: `${owner} DSH plugin index`,
     description: 'Self-hosted DSH plugin index generated by the GitHub console.',
     metadata: {},
-    plugins: [plugin],
+    plugins: [plugin, ...extra],
   }
 }
 
 async function readLocalPackage(dir) {
-  const raw = await fs.readFile(path.join(dir, 'package.json'), 'utf8')
+  // Strip a UTF-8 BOM: several Windows editors write one and JSON.parse rejects it.
+  const raw = (await fs.readFile(path.join(dir, 'package.json'), 'utf8')).replace(/^\uFEFF/, '')
   const pkg = JSON.parse(raw)
   if (!pkg.name || !pkg.version) throw new Error('package.json 缺少 name 或 version')
   return pkg
@@ -2672,10 +2865,8 @@ async function npmPublishState(gh, cfg, { owner, repo, dir }) {
   let exists = null
   if (name) {
     try {
-      const response = await fetch(`https://registry.npmjs.org/${encodeURIComponent(name)}`, {
-        headers: { 'User-Agent': `dsh-github-console/${PLUGIN_VERSION}` },
-      })
-      exists = response.status === 200
+      const probe = await httpGetJson(`https://registry.npmjs.org/${encodeURIComponent(name)}`)
+      exists = probe.status === 200
     } catch {
       exists = null
     }
@@ -2801,6 +2992,48 @@ function unzipEntries(buffer) {
   return entries
 }
 
+/** Set once by apply(): every outbound JSON request shares the same routing. */
+let sharedTransport = null
+
+/**
+ * JSON over the plugin's transport, so npm and market probes obey the same
+ * proxy / DNS / CA settings as GitHub requests instead of bypassing them.
+ */
+async function httpGetJson(url, options = {}) {
+  const headers = {
+    'User-Agent': `dsh-github-console/${PLUGIN_VERSION}`,
+    Accept: 'application/json',
+    ...(options.headers || {}),
+  }
+  if (sharedTransport) {
+    const response = await sharedTransport.request(url, {
+      method: options.method || 'GET',
+      headers,
+      body: options.body,
+    })
+    return { status: response.status, text: response.text }
+  }
+  const response = await fetch(url, { method: options.method || 'GET', headers })
+  return { status: response.status, text: await response.text() }
+}
+
+/** Prefer a raster icon when the repository ships one. */
+async function detectLocalIcon(dir) {
+  for (const candidate of ['assets/icon-512.png', 'assets/icon-180.png', 'icon.png', 'assets/icon.png']) {
+    if (await exists(path.join(dir, candidate))) return candidate
+  }
+  return ''
+}
+
+function parseIndexFile(file) {
+  if (!file || typeof file.text !== 'string' || !file.text) return null
+  try {
+    return JSON.parse(file.text)
+  } catch {
+    return null
+  }
+}
+
 async function probeMarket(input, gh, cfg) {
   const checkedAt = new Date().toISOString()
   const results = []
@@ -2808,9 +3041,9 @@ async function probeMarket(input, gh, cfg) {
 
   // 1. npm package presence
   try {
-    const response = await fetch(`https://registry.npmjs.org/${encodeURIComponent(input.name)}/latest`)
+    const response = await httpGetJson(`https://registry.npmjs.org/${encodeURIComponent(input.name)}/latest`)
     if (response.status === 200) {
-      const data = await response.json()
+      const data = JSON.parse(response.text || '{}')
       push('npm', 'listed', `${input.name}@${data.version}`, { version: data.version })
     } else if (response.status === 404) {
       push('npm', 'absent', 'npm 上没有这个包名')
@@ -2859,12 +3092,12 @@ async function probeMarket(input, gh, cfg) {
   // 3. Configured market indexes (format 1 JSON with an items/plugins array)
   for (const url of cfg.marketIndexUrls) {
     try {
-      const response = await fetch(url)
-      if (!response.ok) {
+      const response = await httpGetJson(url)
+      if (response.status < 200 || response.status >= 300) {
         push(`index:${url}`, 'unknown', `HTTP ${response.status}`)
         continue
       }
-      const text = await response.text()
+      const text = response.text
       const found = text.includes(`"${input.name}"`) || text.includes(`"${input.name}@`)
       push(`index:${url}`, found ? 'listed' : 'absent', found ? '索引里出现该包名' : '索引里没有该包名')
     } catch (error) {
@@ -2965,7 +3198,10 @@ async function runPublish({ job, gh, cfg, dir, owner, repo, version, notes, opts
     const collected = await collectFiles(path.resolve(dir), cfg.maxPushBytes)
     const pushed = await pushFiles(gh, owner, repo, branch, collected.files, opts.message || `chore(release): v${semver}`)
     step(job, 'push').state = 'done'
-    step(job, 'push').detail = `${pushed.files} 个文件 → ${branch} @ ${pushed.commit.slice(0, 7)}${pushed.firstCommit ? '（仓库原本为空，这是首个提交）' : ''}`
+    step(job, 'push').detail =
+      `${pushed.files} 个文件 → ${branch} @ ${pushed.commit.slice(0, 7)}` +
+      (pushed.deleted ? `，删除远端 ${pushed.deleted} 个过期文件` : '') +
+      (pushed.firstCommit ? '（仓库原本为空，这是首个提交）' : '')
     job.commit = pushed.commit
   } catch (error) {
     step(job, 'push').state = 'failed'
@@ -2978,8 +3214,10 @@ async function runPublish({ job, gh, cfg, dir, owner, repo, version, notes, opts
     step(job, 'topics').state = 'done'
     step(job, 'topics').detail = topics.after.join(', ')
   } catch (error) {
-    step(job, 'topics').state = 'failed'
-    step(job, 'topics').detail = `${errorMessage(error)}（需 Administration: write）`
+    // Topics need Administration: write, which the manifest deliberately does
+    // not request — the release itself is already done at this point.
+    step(job, 'topics').state = 'done'
+    step(job, 'topics').detail = `已跳过（可选权限 Administration: write）：${errorMessage(error)}`
   }
 
   try {
@@ -3015,6 +3253,7 @@ export const inject = ['tools']
 export function apply(ctx, rawConfig) {
   const cfg = normalizeConfig(rawConfig)
   const transport = createTransport(cfg)
+  sharedTransport = transport
   const gh = createGithub(ctx, cfg, transport)
   const jobs = createJobStore()
   let bridgeToken = ''
@@ -3088,17 +3327,23 @@ export function apply(ctx, rawConfig) {
 
   const discover = (extra) => discoverPlugins(discoveryRoots(extra))
 
-  // Every mutating path records who did what, so a console leaves a trail.
+  /**
+   * Keep the local copy in step with the committed one. Without this the next
+   * publish collects the stale file from disk and overwrites the fresh index.
+   */
+  async function persistLocalIndex(dir, doc) {
+    const target = path.join(dir, cfg.marketIndexPath)
+    await fs.mkdir(path.dirname(target), { recursive: true })
+    await fs.writeFile(target, `${JSON.stringify(doc, null, 2)}\n`, 'utf8')
+    return target
+  }
+
+  // Kept as a thin wrapper: audit records are written by gh.call(), the single
+  // exit for GitHub requests, so entry points no longer decide whether to log.
   const audited = async (action, target, run) => {
-    const started = Date.now()
-    try {
-      const result = await run()
-      await appendAudit({ action, target, ok: true, ms: Date.now() - started })
-      return result
-    } catch (error) {
-      await appendAudit({ action, target, ok: false, detail: errorMessage(error).slice(0, 300), ms: Date.now() - started })
-      throw error
-    }
+    void action
+    void target
+    return run()
   }
 
   // Write actions are refused up front when the active connection cannot write.
@@ -3176,7 +3421,7 @@ export function apply(ctx, rawConfig) {
       default_permissions: {
         metadata: 'read',
         contents: 'write',
-        administration: 'write',
+
         pull_requests: 'write',
         issues: 'write',
         actions: 'write',
@@ -3530,6 +3775,7 @@ export function apply(ctx, rawConfig) {
       const ref = await gh.call(`${repoPath}/git/ref/heads/${encodeURIComponent(branch)}`)
       const commit = ref.object ? ref.object.sha : ''
       if (!commit) return sendJson(response, 400, { error: `读不到 ${branch} 的最新提交，请先发布一次` })
+      const existing = await repoFile(gh, args.owner, args.repo, cfg.marketIndexPath, branch)
       const doc = marketIndexDocument({
         pkg,
         owner: args.owner,
@@ -3537,8 +3783,10 @@ export function apply(ctx, rawConfig) {
         commit,
         entryTitle: args.title,
         entryDescription: args.description,
+        iconPath: await detectLocalIcon(dir),
+        previous: parseIndexFile(existing),
+        entries: args.entries,
       })
-      const existing = await repoFile(gh, args.owner, args.repo, cfg.marketIndexPath, branch)
       await gh.writeFile(
         args.owner,
         args.repo,
@@ -3549,7 +3797,9 @@ export function apply(ctx, rawConfig) {
         branch,
       )
       // Keep a copy locally so this machine can serve the index even when its
-      // network cannot reach raw.githubusercontent.com.
+      // network cannot reach raw.githubusercontent.com, and so the next publish
+      // does not push the previous version back over it.
+      await persistLocalIndex(dir, doc).catch(() => {})
       await gh
         .writeRecord(INDEX_CRED, { owner: args.owner, repo: args.repo, path: cfg.marketIndexPath, body: JSON.stringify(doc, null, 2) })
         .catch(() => {})
@@ -3791,7 +4041,7 @@ export function apply(ctx, rawConfig) {
   register({
     name: 'gh_auth',
     description:
-      'GitHub connection management. action=start registers a GitHub App; installations/select manage App installations; use switches the active connection (app | pat | env); pat-set stores a user access token in the credential service and makes it active; pat-clear removes it; capabilities reports what the active connection may do (notifications and code search need a user token, not an installation token).',
+      'GitHub connection management. action=start registers a GitHub App; installations/select manage App installations; use switches the active connection (app | oauth | pat | env); pat-set stores a user access token in the credential service and makes it active; pat-clear removes it; device-start/device-poll run the GitHub App device flow (no callback URL, works with any local port) and oauth-start/oauth-clear manage the callback-based user authorization; capabilities reports what the active connection may do (code search needs a user token; notifications need a PAT or environment token, GitHub does not expose them to App tokens).',
     parameters: {
       type: 'object',
       properties: {
@@ -4292,6 +4542,7 @@ export function apply(ctx, rawConfig) {
       const ref = await gh.call(`${repoPath}/git/ref/heads/${encodeURIComponent(branch)}`)
       const commit = ref.object ? ref.object.sha : ''
       if (!commit) throw new Error(`读不到 ${branch} 的最新提交：请先发布一次`)
+      const existing = await repoFile(gh, args.owner, args.repo, cfg.marketIndexPath, branch)
       const doc = marketIndexDocument({
         pkg,
         owner: args.owner,
@@ -4299,8 +4550,10 @@ export function apply(ctx, rawConfig) {
         commit,
         entryTitle: args.title,
         entryDescription: args.description,
+        iconPath: await detectLocalIcon(dir),
+        previous: parseIndexFile(existing),
+        entries: args.entries,
       })
-      const existing = await repoFile(gh, args.owner, args.repo, cfg.marketIndexPath, branch)
       await gh.writeFile(
         args.owner,
         args.repo,
@@ -4310,6 +4563,7 @@ export function apply(ctx, rawConfig) {
         existing ? existing.sha : undefined,
         branch,
       )
+      await persistLocalIndex(dir, doc).catch(() => {})
       await gh
         .writeRecord(INDEX_CRED, { owner: args.owner, repo: args.repo, path: cfg.marketIndexPath, body: JSON.stringify(doc, null, 2) })
         .catch(() => {})
@@ -4563,7 +4817,7 @@ export function apply(ctx, rawConfig) {
   register({
     name: 'gh_actions_log',
     description:
-      'Read the end of a workflow run log (the archive is unzipped and the step log tail is returned). Useful to explain why a run failed.',
+      'Read the end of a workflow run log (the archive is unzipped and the step log tail is returned). Works with every connection kind, not only an App installation token. Useful to explain why a run failed.',
     parameters: {
       type: 'object',
       properties: {
