@@ -328,6 +328,7 @@ window.__ModuleLoader__.load({
       const [auditFilter, setAuditFilter] = useState('all')
       const [selected, setSelected] = useState({})
       const [batchResult, setBatchResult] = useState(null)
+      const [boardData, setBoardData] = useState(null)
 
       const [publishDir, setPublishDir] = useState('')
       const [report, setReport] = useState(null)
@@ -672,6 +673,13 @@ window.__ModuleLoader__.load({
         void run('batch', async () => {
           setBatchResult(await api('batch', { op, targets, params }))
           setSelected({})
+        })
+      }
+      const loadBoard = () => {
+        const ref = repoRef()
+        if (!ref) return
+        void run('board', async () => {
+          setBoardData(await api('board', ref))
         })
       }
       const loadAudit = (filter) => {
@@ -1067,9 +1075,9 @@ window.__ModuleLoader__.load({
           h('p', { style: S.notice }, t('扫描只读本地文件；体检会把包名发到 npm registry 查重，除此之外不上传任何内容，也不需要 GitHub 账号。')),
         ),
         h('div', { style: S.tabs, role: 'tablist' },
-          ['status', 'repos', 'inbox', 'publish', 'market', 'audit'].map((key) =>
+          ['status', 'repos', 'inbox', 'publish', 'market', 'board', 'audit'].map((key) =>
             h(Tab, { key, active: tab === key, onClick: () => { setTab(key); if (key === 'repos' && !reposLoaded) loadRepos() } },
-              { status: t('状态'), repos: t('仓库'), inbox: t('收件箱'), publish: t('发布'), market: t('市场'), audit: t('审计') }[key]),
+              { status: t('状态'), repos: t('仓库'), inbox: t('收件箱'), publish: t('发布'), market: t('市场'), board: t('看板'), audit: t('审计') }[key]),
           ),
         ),
 
@@ -1770,6 +1778,61 @@ window.__ModuleLoader__.load({
                 )
                 : null,
             ),
+          )
+          : null,
+        tab === 'board'
+          ? h('div', null,
+            h('div', { style: { ...S.card, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+              h('button', { style: S.button, disabled: busy === 'board', onClick: loadBoard }, busy === 'board' ? t('读取中…') : t('读取看板')),
+              h('span', { style: S.meta }, t('只读视图：按状态分列，不做拖拽（拖拽等于隐式写操作）')),
+            ),
+            boardData
+              ? h('div', null,
+                h('div', { style: S.card },
+                  h('strong', { style: { fontSize: 13 } }, t('统计')),
+                  h('div', { style: { ...S.line, flexWrap: 'wrap' } },
+                    h('span', { style: S.value },
+                      tf(t('未关闭 Issue {0} · 开放 PR {1} · 最近关闭 {2} · 最近合并 {3}'),
+                        String(boardData.stats.openIssues),
+                        String(boardData.stats.openPulls),
+                        String(boardData.stats.closedIssues),
+                        String(boardData.stats.mergedPulls))),
+                  ),
+                  h('div', { style: S.line },
+                    h('span', { style: S.label }, t('闲置')),
+                    h('span', { style: S.value },
+                      tf(t('{0} 条超过 {1} 天没有更新'), String(boardData.stats.stale), String(boardData.stats.staleDays))),
+                  ),
+                  boardData.stats.authors.length
+                    ? h('div', { style: S.line },
+                      h('span', { style: S.label }, t('活跃作者')),
+                      h('span', { style: S.value }, boardData.stats.authors.map((item) => `${item.user} (${item.count})`).join(' · ')),
+                    )
+                    : null,
+                ),
+                h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10 } },
+                  boardData.columns.map((column) =>
+                    h('div', { key: column.id, style: S.card },
+                      h('div', { style: { ...S.line, justifyContent: 'space-between' } },
+                        h('strong', { style: { fontSize: 12 } },
+                          { openIssues: t('未关闭 Issue'), openPulls: t('开放 PR'), closed: t('最近关闭'), merged: t('最近合并') }[column.id]),
+                        h('span', { style: S.meta }, String(column.items.length)),
+                      ),
+                      column.items.length
+                        ? column.items.slice(0, 20).map((item) =>
+                          h('div', { key: `${column.id}-${item.number}`, style: { ...S.row, alignItems: 'flex-start' } },
+                            h('span', { style: { ...S.meta, width: 46 } }, `#${item.number}`),
+                            h('span', { style: S.name }, item.title),
+                            item.labels.length ? h('span', { style: S.meta }, item.labels.join(', ')) : null,
+                          ),
+                        )
+                        : h('p', { style: S.notice }, t('空')),
+                    ),
+                  ),
+                ),
+                h('p', { style: S.notice }, t('每列最多显示 20 条，按 GitHub 的更新时间排序。')),
+              )
+              : null,
           )
           : null,
         tab === 'audit'

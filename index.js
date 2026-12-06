@@ -25,7 +25,7 @@ import { promises as dnsPromises, Resolver } from 'node:dns'
 import { capabilityFor, isDeniedFile, isProtectedRemotePath, marketIndexDocument, unzipEntries } from './lib/pure.mjs'
 import { collectFiles } from './lib/collect.mjs'
 
-const PLUGIN_VERSION = '0.8.2'
+const PLUGIN_VERSION = '0.8.3'
 const APP_CRED = 'github-console/app'
 const INSTALL_CRED = 'github-console/install'
 const BRIDGE_CRED = 'github-console/bridge'
@@ -1783,6 +1783,62 @@ function createGithub(ctx, cfg, transport) {
    * guard, the capability check and the audit trail apply exactly as they do for
    * a single action; one failing target never aborts the rest.
    */
+  const STALE_DAYS = 14
+
+  /** Read-only overview: four columns plus counts, stale items and top authors. */
+  async function board(owner, name) {
+    const repo = repoPath(owner, name)
+    const [openIssues, closedIssues, openPulls, closedPulls] = await Promise.all([
+      call(`${repo}/issues?state=open&per_page=100`),
+      call(`${repo}/issues?state=closed&per_page=30`),
+      call(`${repo}/pulls?state=open&per_page=100`),
+      call(`${repo}/pulls?state=closed&per_page=30`),
+    ])
+    const shape = (item, kind) => ({
+      kind,
+      number: item.number,
+      title: item.title,
+      user: item.user ? item.user.login : '',
+      labels: (item.labels || []).map((label) => (typeof label === 'string' ? label : label.name)),
+      updatedAt: item.updated_at,
+      htmlUrl: item.html_url,
+      draft: Boolean(item.draft),
+    })
+    const issuesOf = (list) => (Array.isArray(list) ? list.filter((item) => !item.pull_request) : [])
+    const columns = [
+      { id: 'openIssues', items: issuesOf(openIssues).map((item) => shape(item, 'issue')) },
+      { id: 'openPulls', items: (Array.isArray(openPulls) ? openPulls : []).map((item) => shape(item, 'pull')) },
+      { id: 'closed', items: issuesOf(closedIssues).map((item) => shape(item, 'issue')) },
+      { id: 'merged', items: (Array.isArray(closedPulls) ? closedPulls : []).map((item) => shape(item, 'pull')) },
+    ]
+    const cutoff = Date.now() - STALE_DAYS * 24 * 60 * 60 * 1000
+    const openItems = [...columns[0].items, ...columns[1].items]
+    const stale = openItems.filter((item) => {
+      const at = Date.parse(item.updatedAt || '')
+      return Number.isFinite(at) && at < cutoff
+    })
+    const authors = {}
+    for (const item of openItems) {
+      if (!item.user) continue
+      authors[item.user] = (authors[item.user] || 0) + 1
+    }
+    return {
+      columns,
+      stats: {
+        openIssues: columns[0].items.length,
+        openPulls: columns[1].items.length,
+        closedIssues: columns[2].items.length,
+        mergedPulls: columns[3].items.length,
+        staleDays: STALE_DAYS,
+        stale: stale.length,
+        authors: Object.entries(authors)
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 5)
+          .map(([user, count]) => ({ user, count })),
+      },
+    }
+  }
+
   async function runBatch(options = {}) {
     const op = String(options.op || '')
     if (!BATCH_OPS.includes(op)) throw new Error(`op 必须是 ${BATCH_OPS.join(' / ')}`)
@@ -2166,6 +2222,7 @@ function createGithub(ctx, cfg, transport) {
     listCommits,
     compareRefs,
     runBatch,
+    board,
   }
 }
 
@@ -3701,6 +3758,9 @@ export function apply(ctx, rawConfig) {
         ),
       )
     }
+    if (route === 'POST /github-console/api/board') {
+      return sendJson(response, 200, await gh.board(args.owner, args.name))
+    }
     if (route === 'POST /github-console/api/batch') {
       return sendJson(response, 200, await gh.runBatch(args))
     }
@@ -4786,6 +4846,22 @@ export function apply(ctx, rawConfig) {
     output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
     async execute(args, exec) {
       return marketReadiness(gh, cfg, { owner: args.owner, repo: args.repo, dir: resolveDir(args.dir, exec) })
+    },
+  })
+
+  register({
+    name: 'gh_board',
+    description:
+      'Read-only board view of a repository: open issues, open pull requests, recently closed issues and merged pull requests, plus counts, how many open items have been idle for two weeks, and the most active authors.',
+    parameters: {
+      type: 'object',
+      properties: { owner: { type: 'string' }, name: { type: 'string' } },
+      required: ['owner', 'name'],
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'object' }, render: (args, value) => textOf(value) },
+    async execute(args) {
+      return gh.board(args.owner, args.name)
     },
   })
 
