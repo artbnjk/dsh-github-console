@@ -23,7 +23,7 @@ import zlib from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import { promises as dnsPromises, Resolver } from 'node:dns'
 
-const PLUGIN_VERSION = '0.6.0'
+const PLUGIN_VERSION = '0.6.1'
 const APP_CRED = 'github-console/app'
 const INSTALL_CRED = 'github-console/install'
 const BRIDGE_CRED = 'github-console/bridge'
@@ -68,6 +68,16 @@ const DENY_FILE_PATTERNS = [
 function isDeniedFile(filePath) {
   const name = String(filePath).split('/').pop()
   return DENY_FILE_PATTERNS.some((pattern) => pattern.test(name) || pattern.test(filePath))
+}
+
+/**
+ * Files this plugin writes straight to the repository (the npm workflow, the
+ * market index) are never in the local directory, so a delete-sync pass must
+ * leave them alone — and a user's own workflows are not ours to remove either.
+ */
+function isProtectedRemotePath(filePath) {
+  const text = String(filePath)
+  return text.startsWith('.github/workflows/') || text === '.github/dependabot.yml'
 }
 const SECRET_PATTERNS = [
   ['GitHub token', /\b(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})\b/],
@@ -2395,7 +2405,9 @@ async function pushFiles(gh, owner, name, branch, files, message) {
       const remotePaths =
         remote && Array.isArray(remote.tree) ? remote.tree.filter((item) => item.type === 'blob').map((item) => item.path) : []
       const local = new Set(files.map((file) => file.path))
-      const stale = remotePaths.filter((filePath) => !local.has(filePath) && !isDeniedFile(filePath))
+      const stale = remotePaths.filter(
+        (filePath) => !local.has(filePath) && !isDeniedFile(filePath) && !isProtectedRemotePath(filePath),
+      )
       deleted = stale.length
       for (const filePath of stale) {
         entries.push({ path: filePath, mode: '100644', type: 'blob', sha: null })
