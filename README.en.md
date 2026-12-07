@@ -122,6 +122,7 @@ Installation tokens are cached per installation id (the one-hour lifetime GitHub
 | **Environment variable** | set `patEnvName` (default `GITHUB_TOKEN`); nothing is persisted | same as a PAT | you manage the variable |
 
 - The choice is stored under `github-console/active`; switching never drops the other connection's credential. `authMode` can pin `app|oauth|pat|env`.
+- **A remembered choice is a preference, not a lock** (since 0.10.1): the kind used last is tried first, and the others stay as fallbacks; only `authMode` is an explicit pin. **An expired OAuth token whose refresh failed is skipped** instead of being handed to GitHub (which answered every call with an opaque `Bad credentials`); `gh_status.connections.oauth` reports `expired` / `refreshable` / `reason`, and the panel tells you to authorize again.
 - **Notifications need a PAT or an environment token**: GitHub does not expose `/notifications` to GitHub App tokens (including App user tokens); the API answers `Resource not accessible by integration`.
 - Status → Connection shows the **capability matrix** (code read/write, PRs, issues, Actions, workflows, administration, notifications, code search); dimmed means the active connection cannot do it.
 - **Read-only downgrade**: with `readOnly: true`, **every** write request — panel route or agent tool — is refused at the single exit `gh.call()` and recorded, so no tool can bypass it.
@@ -276,7 +277,7 @@ Module map (`index.js` is assembly only, 167 lines; the behaviour lives in the 2
 
 ## Known deviations (recorded honestly)
 
-- **Three line ceilings sit above the plan's table**: `lib/gh.mjs` 1640, `lib/tools.mjs` 1170, `lib/idempotency.mjs` 370. Those numbers are the measured size after a verbatim move plus a margin, not new targets; the ceilings live only in `LINE_LIMITS` of `scripts/check.mjs`, and raising one requires a stated reason. **Follow-up**: `createGithub()` is still a single ~1.6k-line closure and is the next thing to split by request family.
+- **Three line ceilings sit above the plan's table**: `lib/gh.mjs` 1680 (raised by 40 for D-14/D-15 in 0.10.1, recorded), `lib/tools.mjs` 1170, `lib/idempotency.mjs` 370. Those numbers are the measured size after a verbatim move plus a margin, not new targets; the ceilings live only in `LINE_LIMITS` of `scripts/check.mjs`, and raising one requires a stated reason. **Follow-up**: `createGithub()` is still a single ~1.6k-line closure; split the OAuth cluster first (token / refresh / status / device flow → `lib/oauth.mjs`), then by request family.
 - **D-09 lands as configuration plus a check script only**: there is no git on this machine, so `changeset version` is not run; the four copies of the version are kept in step by `scripts/check-release.mjs` and a manual step.
 - **D-10's local gate spins safely**: `SKIP(no-git)` is not a pass; the real gate is CI (`commitlint` / `scripts/commit-check.mjs`).
 - **Panel write paths have no one-shot nonce**: `approval: 'panel-nonce'` is a channel marker today (`usingApproval('panel-nonce')` plus `via=panel` in the detail), not a server-issued, single-use nonce check; panel writes remain protected by the same-origin route and the bridge token (constant-time comparison). The check the plan asked for in §4.12 item 6 is still a follow-up.
@@ -284,6 +285,8 @@ Module map (`index.js` is assembly only, 167 lines; the behaviour lives in the 2
 ## Security
 
 - The private key, installation tokens and the bridge token stay on the Host side. The panel talks to the same-origin `/github-console/api/*` with `Authorization: Bearer`; without the token the answer is 401, and the token comparison is constant time (sha256 digest first, then `timingSafeEqual`).
+- **HTTP routes go through the host's trust fence** (since 0.10.1): every `/github-console/*` request except the market index asks `ctx.connection.requestRejection()` first — the host's Host/Origin allow-list defeats DNS rebinding and cross-site calls, an unauthenticated caller gets 401, and a rejection answers 403/401 without entering any business branch. `gh_status.bridge.admission` reports whether the fence is active (a host that mounts no `connection` service degrades to the bridge-token check and says so).
+- **The market index is anonymous on purpose**: `/github-console/market/index.json` skips the fence because the host-side market reader fetches it without a browser session, and the document is the same JSON the repository publishes — no secret.
 - The callback and setup routes are registered on the local web server only; no extra port is opened.
 - No error message contains credential material.
 - **One write gate**: `readOnly`, the capability check and the approval marker all sit on `gh.call()`, shared by tools and panel routes, so neither can bypass them; every write request, accepted or refused, is audited.

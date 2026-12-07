@@ -122,6 +122,7 @@ App 装在个人账号和一个组织下时，**不需要在面板里切来切�
 | **环境变量** | 配置 `patEnvName`（默认 `GITHUB_TOKEN`），值不落盘 | 同 PAT | 你自己管理变量 |
 
 - 选择存进 `github-console/active`，切换不会丢另一种连接的凭据；`authMode` 可固定成 `app|oauth|pat|env`。
+- **记住的选择是偏好，不是锁**（0.10.1 起）：上次用的那种连接先试，失败时其余连接照常兜底；只有 `authMode` 是显式钉死。**过期且刷新失败的 OAuth 令牌会被跳过**，不再交给 GitHub（否则每个调用都回一句不透明的 `Bad credentials`），`gh_status.connections.oauth` 的 `expired` / `refreshable` / `reason` 与面板提示会告诉你「重新授权一次」。
 - **通知只有 PAT / 环境变量能读**：GitHub 不对 GitHub App 令牌（含 App 用户令牌）开放 `/notifications`，实测返回 `Resource not accessible by integration`。
 - 面板「状态 → 连接方式」显示**能力矩阵**（代码读写 / PR / Issue / Actions / Workflow / 管理 / 通知 / 代码搜索），灰度即代表当前连接做不到。
 - **只读降级**：`readOnly: true` 时，**任何**写请求（面板路由或 Agent 工具）都在唯一出口 `gh.call()` 被拒绝并留痕，不依赖各工具自觉。
@@ -276,7 +277,7 @@ node scripts/commit-check.mjs       # 提交信息规范（本地无 git 时打�
 
 ## 已知偏差（诚实记录）
 
-- **三处行数上限相对方案表格上浮**：`lib/gh.mjs` 1640、`lib/tools.mjs` 1170、`lib/idempotency.mjs` 370。这些数字是「逐字迁移后的真实体量 + 余量」，不是新的目标值；上限只写在 `scripts/check.mjs` 的 `LINE_LIMITS` 里，调高必须连带说明理由。**待办**：`createGithub()` 仍是约 1.6k 行的单个闭包，下一步按请求族继续拆（本轮只保证它不再变大）。
+- **三处行数上限相对方案表格上浮**：`lib/gh.mjs` 1680（0.10.1 为 D-14/D-15 上调 40 行，已登记）、`lib/tools.mjs` 1170、`lib/idempotency.mjs` 370。这些数字是「逐字迁移后的真实体量 + 余量」，不是新的目标值；上限只写在 `scripts/check.mjs` 的 `LINE_LIMITS` 里，调高必须连带说明理由。**待办**：`createGithub()` 仍是约 1.6k 行的单个闭包，下一步先拆 OAuth 那一簇（token / refresh / status / device flow → `lib/oauth.mjs`），再按请求族继续拆。
 - **D-09 只落配置与校验脚本**：本机没有 git，不跑 `changeset version`；版本四处一致靠 `scripts/check-release.mjs` 与人工步骤保证。
 - **D-10 的本地门禁是安全空转**：`SKIP(no-git)` 不算通过，真门禁在 CI（`commitlint` / `scripts/commit-check.mjs`）。
 - **面板写路径没有一次性 nonce**：`approval: 'panel-nonce'` 目前只是通道标记（`usingApproval('panel-nonce')` + `detail` 带 `via=panel`），没有「服务端下发、单次有效」的 nonce 校验；面板写仍靠同源路由 + 桥令牌（恒定时间比较）保护。方案 §4.12 第 6 条想要的那层校验列为待办。
@@ -284,6 +285,8 @@ node scripts/commit-check.mjs       # 提交信息规范（本地无 git 时打�
 ## 安全
 
 - 私钥、安装令牌、桥令牌只在 Host 侧；面板用同源 `/github-console/api/*` + `Authorization: Bearer`，无令牌返回 401，令牌比较是恒定时间（先 sha256 摘要再 `timingSafeEqual`）。
+- **HTTP 路由走宿主的信任围栏**（0.10.1 起）：除市场索引外，每个 `/github-console/*` 请求先问 `ctx.connection.requestRejection()`——宿主的 Host/Origin 白名单挡 DNS rebinding 与跨站调用，未认证调用者得 401，被拒时按 403/401 直接回绝、不进入业务分支。`gh_status.bridge.admission` 显示围栏是否生效（宿主没挂 `connection` 服务时降级为桥令牌校验并如实标注）。
+- **市场索引有意匿名**：`/github-console/market/index.json` 不过围栏，因为宿主侧的市场读取器抓取时不带浏览器会话；索引内容与仓库里那份 JSON 相同，不含任何秘密。
 - 回调与 setup 路由只在本机 webServer 上注册，不额外开端口。
 - 所有对外错误信息不含凭据原文。
 - **单一写闸门**：`readOnly`、能力校验与审批标记都在 `gh.call()` 这条出口上，工具与面板路由共用，无法绕过；每个写请求（成功或被拒）都写审计。

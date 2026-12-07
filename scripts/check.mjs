@@ -163,12 +163,18 @@ if (/const token = await installationToken\(\)\n\s*\/\/ The archive/.test(host))
  * B4 did exactly that — lib/install.mjs (D-07 resolution) and lib/assets.mjs
  * (tarball + release uploads) were split out, so lib/gh.mjs and lib/publish.mjs
  * stayed inside their original ceilings.
+ *
+ * 0.10.1 raised lib/gh.mjs 1640 → 1680 for D-14 (an expired OAuth token is refused
+ * instead of being offered, plus the status summary). That is a registered
+ * exception, not a habit: the next addition to this file should split the OAuth
+ * cluster into lib/oauth.mjs (token, refresh, status, device flow), which is where
+ * gh.mjs gets back under the old ceiling.
  */
 const LINE_LIMITS = {
   'index.js': 300,
   'lib/context.mjs': 160,
   'lib/http.mjs': 640,
-  'lib/gh.mjs': 1640,
+  'lib/gh.mjs': 1680,
   'lib/publish.mjs': 850,
   'lib/install.mjs': 300,
   'lib/assets.mjs': 200,

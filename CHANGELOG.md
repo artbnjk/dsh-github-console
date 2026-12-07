@@ -5,6 +5,43 @@ Format: one entry per released version, produced by changesets
 not run locally; `scripts/check-release.mjs` is what keeps the four copies of the
 version string in step until it is.
 
+## 0.10.1
+
+0.10.0 发布后暴露的两个缺陷（D-14、D-15）。都是**安全/可用性修复**，没有新的配置项，也没有破坏性变更。
+
+### D-14 HTTP 路由接入宿主的连接准入
+
+上一版 `/github-console/*` 是直接挂在宿主 `webServer` 上的，**没有**调用宿主的信任围栏，因此
+被 dshmarket 目录（awesome-dsh-plugin#21476）在条目描述里标注了「HTTP 路由未做 DSH 权限校验」。
+现在：
+
+- 除市场索引外，**每个路由先问** `ctx.connection.requestRejection(request)`：宿主的 Host/Origin
+  白名单挡 DNS rebinding 与跨站调用，未认证的调用者得到 401；被拒时按 403（`HOST_UNTRUSTED`）或
+  401（`UNAUTHORIZED`）直接回绝，不进入任何业务分支。`/setup`、`/callback`、`/oauth/callback`、
+  `/device*` 这四个此前**完全无鉴权**的页面由此补上。
+- `/github-console/market/index.json` **保持匿名**：本机市场源由宿主侧的市场读取器抓取，不带浏览器
+  会话；加围栏会把「本地市场源」这个功能打坏。索引本身不含任何秘密。
+- `gh_status.bridge.admission` 报告围栏状态（`connection` / `none`）；宿主未挂载该服务时降级为
+  原来的桥令牌校验，并在状态里如实标注。
+- 对应测试：`test/connection.test.mjs`（伪造 403/401、匿名索引、无服务降级）。
+
+### D-15 过期的 OAuth 令牌不再被当作可用连接
+
+发布 0.10.0 时第一次失败在 `Bad credentials`：面板把连接切到了一条**14 小时前就过期**的 OAuth，
+之后所有调用都是 GitHub 的不透明 401。现在：
+
+- `resolveAuth()` 遇到过期且刷新失败的 OAuth 令牌**跳过**它，不再把过期令牌交给 `call()`；
+- 记住的连接（`github-console/active`）改为「优先尝试 + 其余兜底」，不再是排他锁——只有配置里的
+  `authMode` 才是显式钉死的选择；
+- `gh_status.connections.oauth` 增加 `expired` / `refreshable` / `reason`；
+- `gh_auth action=use mode=oauth` 在过期时直接给出「重新授权一次」的提示，而不是等到下一次调用才 401。
+
+### 已知偏差
+
+- `lib/gh.mjs` 行数上限 1640 → 1680（D-14/D-15 的改动）。这是登记过的例外，不是惯例：下一次要往
+  这个文件加东西时，应先把 OAuth 那一簇（token / refresh / status / device flow）拆成
+  `lib/oauth.mjs`，让文件回到旧上限之内。
+
 ## 0.10.0
 
 本轮评审 13 条缺陷（D-01…D-13）的一次性整改。版本号只升这一次：`package.json`、
