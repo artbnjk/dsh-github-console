@@ -1,0 +1,54 @@
+name: 功能建议
+description: 现在做不到、值得加的能力或改善
+title: '[feature]'
+labels: ['enhancement']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先看 README 的「已知限制」：那里列出的都是**设计取舍**，不是漏做（例如不接收 webhook、
+        不在本机执行 npm）。如果建议与那些取舍冲突，请直接说明为什么值得改。
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 要解决的场景
+      description: 你在做什么事情时卡住了；越具体越好（哪个仓库、多大、什么权限）
+      placeholder: 我要给 20 个仓库批量加同一个 topic，现在得一个一个点
+    validations:
+      required: true
+  - type: textarea
+    id: workaround
+    attributes:
+      label: 现在怎么做
+      description: 现有的替代办法，或别的工具怎么解决；没有就写「没有」
+      placeholder: 现在用 gh CLI 写循环，但它不走宿主的审批与审计
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 希望怎么做
+      description: 你设想的入口与结果（工具 / 面板按钮 / 设置项），以及期望的输出形状
+      placeholder: |
+        希望加一个 gh_batch 的 op: topic，参数 targets 与 topic 名；
+        结果里逐条给 ok/失败原因，并写审计
+    validations:
+      required: true
+  - type: textarea
+    id: boundary
+    attributes:
+      label: 边界与风险（可选）
+      description: 需要什么权限、会不会动到生产仓库、失败时希望怎样
+    validations:
+      required: false
+  - type: dropdown
+    id: pull-request
+    attributes:
+      label: 是否愿意提 PR
+      description: 只是意愿调查，不构成任何承诺
+      options:
+        - 愿意，能自己实现并跑通门禁
+        - 愿意，但需要指路（改哪个文件、怎么自测）
+        - 只能提需求，实现交给维护者
+    validations:
+      required: true

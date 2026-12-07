@@ -1,0 +1,109 @@
+name: Bug 报告
+description: 插件行为与预期不符（安全问题请不要开 issue，走 SECURITY.md）
+title: '[bug]'
+labels: ['bug']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        开 issue 前请先跑一遍 `docs/SELF-TEST.md`：多数「装不上 / 连不上 / 推不动」都能在第 1–3 步定位。
+
+        **不要贴**安装令牌、私钥、`.env`、`client_secret` 或任何真实仓库内容；
+        日志里的本机路径请替换成 `~/…`，仓库与账户写成 `<owner>/<repo>`。
+  - type: input
+    id: plugin-version
+    attributes:
+      label: 插件版本
+      description: 面板状态页顶部显示，或安装目录 package.json 的 version
+      placeholder: 0.10.0
+    validations:
+      required: true
+  - type: input
+    id: host-version
+    attributes:
+      label: 宿主版本
+      description: 设置 → 关于里的 DSH 版本，或 gh_status 返回的 compat.host
+      placeholder: 0.2.2-rc.5
+    validations:
+      required: true
+  - type: dropdown
+    id: auth-mode
+    attributes:
+      label: 连接方式
+      description: 状态页显示的 auth.kind；还没连上就选最后一项
+      options:
+        - GitHub App（自己注册的应用）
+        - OAuth（用户授权）
+        - 设备码（device flow）
+        - PAT（个人访问令牌）
+        - env（环境变量里的令牌）
+        - 还没连上 / 不确定
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: 操作系统
+      placeholder: Windows 11 24H2 / macOS 15.2 / Ubuntu 24.04
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 从「打开 DSH」开始的编号步骤；说出点了哪个按钮、调了哪个工具、传了什么参数
+      placeholder: |
+        1. 打开 设置 → 插件 → GitHub 控制台
+        2. 连接方式选 GitHub App，点「注册应用」…
+        3. 对 Agent 说：gh_status
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected-actual
+    attributes:
+      label: 期望 / 实际
+      description: 期望看到什么；实际看到什么（错误码原文照抄，例如 APPROVAL_REJECTED / READ_ONLY / NETWORK）
+      placeholder: |
+        期望：状态页显示 installationMatch = auto(repo)
+        实际：显示 single，且 gh_status.auth.readOnly = true
+    validations:
+      required: true
+  - type: dropdown
+    id: read-only
+    attributes:
+      label: 是否处于只读模式
+      description: 看 gh_status 的 auth.readOnly
+      options:
+        - 否（可写）
+        - 是（readOnly 为 true）
+        - 不确定
+    validations:
+      required: true
+  - type: input
+    id: self-test-step
+    attributes:
+      label: docs/SELF-TEST.md 哪一步失败
+      description: 第几步 + 贴该步的「命令」与输出（脱敏后）
+      placeholder: 第 7 步（分批发布）：push 1/3 之后报 500
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志或错误原文（可选）
+      description: 只要相关几行；**贴之前删掉令牌、私钥、`.env` 内容与绝对路径**
+      render: shell
+    validations:
+      required: false
+  - type: checkboxes
+    id: redaction
+    attributes:
+      label: 脱敏声明
+      options:
+        - label: 我已删除所有令牌、私钥（.pem / .key / .p12）、`.env` 与凭据服务里的值
+          required: true
+        - label: 我已把本机绝对路径替换成 `~/…`，把真实仓库/账户替换成 `<owner>/<repo>`
+          required: true
+        - label: 我确认这不是安全问题（安全问题是私下报告，见 SECURITY.md）
+          required: true

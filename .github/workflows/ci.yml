@@ -10,6 +10,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # scripts/commit-check.mjs reads `git log`: the pull-request base sha and the
+          # full history must be present, otherwise the commit gate can only say SKIP.
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -17,5 +21,24 @@ jobs:
         run: node scripts/check.mjs
       - name: i18n coverage
         run: node scripts/check-i18n.mjs
+      - name: Version discipline
+        run: node scripts/check-release.mjs
       - name: Unit tests
-        run: node --test test/pure.test.mjs test/collect.test.mjs
+        # scripts.test lists every test file; never hard-code the list here.
+        run: npm test
+      - name: Acceptance (A01..A13)
+        # Runs its own `node --test` (TAP to a temp file, throw-away DSH_HOME), so it
+        # needs no extra setup and no GitHub credential.
+        run: node scripts/acceptance.mjs
+      - name: Commit message rules
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ -n "$PR_BASE" ] && [ -n "$PR_HEAD" ]; then
+            range="$PR_BASE..$PR_HEAD"
+          else
+            range="HEAD~1..HEAD"
+          fi
+          echo "commit range: $range"
+          node scripts/commit-check.mjs --range "$range"

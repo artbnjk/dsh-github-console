@@ -40,6 +40,35 @@ window.__ModuleLoader__.load({
       return translate(key)
     }
 
+    /* ---- host compatibility --------------------------------------------
+     * Which tabs a missing host service actually breaks, so the status row says
+     * more than "something is missing". tools is not listed: the Host half only
+     * runs at all when the tools service exists.
+     */
+    function surfaceTabs(service) {
+      return {
+        credentials: [t('状态')],
+        webServer: [t('面板')],
+        workspaceRegistry: [t('发布')],
+        pluginMarket: [t('市场')],
+      }[service] || []
+    }
+
+    function compatText(compat) {
+      if (!compat || !compat.version) return { text: t('尚未探测宿主版本'), warn: false }
+      if (compat.supported === false) {
+        return { text: tf(t('宿主版本不在支持范围内：{0}'), compat.version), warn: true }
+      }
+      const missing = Array.isArray(compat.missing) ? compat.missing : []
+      if (!missing.length) return { text: tf(t('兼容 {0}'), compat.version), warn: false }
+      const services = missing.map((item) => (item && item.service ? item.service : String(item || ''))).filter(Boolean)
+      const tabs = [...new Set(missing.flatMap((item) => surfaceTabs(item && item.service)))]
+      return {
+        text: tf(t('缺少宿主服务：{0}（受影响页签：{1}）'), services.join(', ') || '-', tabs.join('、') || '-'),
+        warn: true,
+      }
+    }
+
     function installLocale(ctx) {
       try {
         return installLocaleUnsafe(ctx)
@@ -1066,9 +1095,28 @@ window.__ModuleLoader__.load({
       const authKind = status && status.auth ? status.auth.kind : 'none'
       const authAccount = status && status.auth ? status.auth.account : ''
 
+      // D-07: which installation is in use, and how it was chosen. The host
+      // always sends the field on a new build; an older host (or no App at all)
+      // simply has no row, so this stays a read of a default value.
+      const installationMatch = status && status.installationMatch ? status.installationMatch : null
+      const matchSourceLabel = installationMatch
+        ? {
+            auto: installationMatch.owner && installationMatch.repo
+              ? tf(t('自动匹配（仓库 {0}）'), `${installationMatch.owner}/${installationMatch.repo}`)
+              : t('自动匹配（按账号）'),
+            pinned: t('手动指定'),
+            single: t('唯一安装'),
+          }[installationMatch.source] || installationMatch.source
+        : ''
+
       const badge = status && status.configured
         ? status.installation ? `已连接 ${status.installation.account}` : t('App 已注册，尚未安装')
         : t('未配置')
+
+      const compatView = compatText(status && status.compat)
+      // An empty publish branch means "the repository's default branch", so the
+      // row must not look like a missing value.
+      const publishBranchLabel = status && status.publish ? status.publish.branch || t('默认分支') : ''
 
       return h('div', { style: S.inner },
         h('div', { style: S.header },
@@ -1161,7 +1209,8 @@ window.__ModuleLoader__.load({
               status && status.app
                 ? h('div', { style: S.line }, h('span', { style: S.label }, t('令牌')), h('span', { style: S.value }, status.installationToken ? `有效至 ${new Date(status.installationToken.expiresAt).toLocaleTimeString()}` : t('尚未换取（首次调用时自动获取）')))
                 : null,
-              h('div', { style: S.line }, h('span', { style: S.label }, t('发布默认')), h('span', { style: S.value }, status && status.publish ? `分支 ${status.publish.branch} · topic ${status.publish.topic}` : '')),
+              h('div', { style: S.line }, h('span', { style: S.label }, t('发布默认')), h('span', { style: S.value }, status && status.publish ? tf(t('分支 {0} · topic {1}'), publishBranchLabel, status.publish.topic) : '')),
+              h('div', { style: S.line }, h('span', { style: S.label }, t('宿主兼容')), h('span', { style: compatView.warn ? { ...S.value, color: 'var(--dsw-alias-state-warn-primary)' } : S.value }, compatView.text)),
               status && status.error ? h('div', { style: S.warn }, status.error) : null,
               status && status.errors && status.errors.length
                 ? status.errors.map((item, index) => h('div', { key: index, style: S.warn }, item))
@@ -1177,6 +1226,9 @@ window.__ModuleLoader__.load({
                   { app: 'GitHub App', pat: t('个人访问令牌'), env: t('环境变量'), none: t('未连接') }[authKind] || authKind),
               ),
               h('p', { style: S.notice }, tf(t('当前账号：{0}{1}'), authAccount || '—', status && status.auth && status.auth.readOnly ? ' · 只读模式' : '')),
+              installationMatch
+                ? h('p', { style: S.notice }, tf(t('installation 匹配来源：{0}（id {1}）'), matchSourceLabel, String(installationMatch.id)))
+                : null,
               h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', margin: '6px 0' } },
                 [['app', 'GitHub App'], ['oauth', t('App 用户授权')], ['pat', t('个人访问令牌')], ['env', tf(t('环境变量（{0}）'), status && status.connections ? status.connections.env.name : 'GITHUB_TOKEN')]].map(([kind, label]) =>
                   h('button', {

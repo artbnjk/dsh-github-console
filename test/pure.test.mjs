@@ -31,6 +31,38 @@ test('capabilityFor maps writes to the narrowest permission', () => {
   assert.equal(capabilityFor('/repos/o/r/contents/a.js', 'PUT'), 'repoWrite')
 })
 
+test('capabilityFor is a path × method matrix, not a guess at the method alone', () => {
+  // Every write method must be gated; a read must never consume a capability,
+  // or a read-only connection would be refused its own status page.
+  const writes = ['POST', 'PUT', 'PATCH', 'DELETE']
+  const matrix = [
+    // [pathname, expected capability for a write]
+    ['/repos/o/r/actions/workflows/publish.yml/dispatches', 'workflowsWrite'],
+    ['/repos/o/r/actions/runs/9/rerun', 'workflowsWrite'],
+    ['/repos/o/r/actions/runs/9/force-cancel', 'actionsWrite'],
+    ['/repos/o/r/actions/secrets/NAME', 'actionsWrite'],
+    ['/repos/o/r/issues', 'issueWrite'],
+    ['/repos/o/r/issues/12', 'issueWrite'],
+    ['/repos/o/r/issues/12/labels', 'issueWrite'],
+    ['/repos/o/r/pulls', 'pullWrite'],
+    ['/repos/o/r/pulls/12/merge', 'pullWrite'],
+    ['/repos/o/r/pulls/12/reviews', 'pullWrite'],
+    ['/repos/o/r/topics', 'adminWrite'],
+    ['/git/refs/heads/main', 'repoWrite'],
+    ['/repos/o/r/contents/a.js', 'repoWrite'],
+    ['/repos/o/r/releases', 'repoWrite'],
+    ['/repos/o/r/git/blobs', 'repoWrite'],
+  ]
+  for (const [pathname, expected] of matrix) {
+    for (const method of writes) {
+      assert.equal(capabilityFor(pathname, method), expected, `${method} ${pathname}`)
+    }
+    for (const method of ['GET', 'HEAD']) {
+      assert.equal(capabilityFor(pathname, method), '', `${method} ${pathname} is a read`)
+    }
+  }
+})
+
 test('marketIndexDocument keeps one entry and honours entries[]', () => {
   const pkg = { name: 'x', version: '1.2.3', description: 'demo', keywords: ['a', 2, 'b'], engines: { dsh: '>=0.2.1' } }
   const single = marketIndexDocument({ pkg, owner: 'me', repo: 'r', commit: 'abc', iconPath: 'assets/icon-512.png', now: 1_700_000_000_000 })

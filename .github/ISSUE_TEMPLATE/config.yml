@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全问题请不要开 issue
+    url: https://github.com/artbnjk/dsh-github-console/security/policy
+    about: 令牌泄露、越权写、审批绕过之类的问题请私下报告（见 SECURITY.md），公开 issue 会暴露利用细节。

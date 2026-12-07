@@ -253,5 +253,18 @@
   "高级设置（分支 / 说明）": "Advanced (branch / notes)",
   "（二进制或过大，无 patch）": "(binary or too large, no patch)",
   "，建好后回 GitHub 把新仓库勾进这个 App 的安装范围，再回来点发布。": ", then on GitHub add the new repository to this App's installation scope and come back to publish.",
-  "，输入 ": ", enter "
+  "，输入 ": ", enter ",
+  "宿主兼容": "Host compatibility",
+  "尚未探测宿主版本": "Host version not detected",
+  "宿主版本不在支持范围内：{0}": "Host version is outside the supported range: {0}",
+  "兼容 {0}": "Compatible with {0}",
+  "缺少宿主服务：{0}（受影响页签：{1}）": "Missing host services: {0} (affected tabs: {1})",
+  "面板": "Panel",
+  "默认分支": "Default branch",
+  "分支 {0} · topic {1}": "Branch {0} · topic {1}",
+  "installation 匹配来源：{0}（id {1}）": "Installation resolved by: {0} (id {1})",
+  "自动匹配（仓库 {0}）": "auto (repository {0})",
+  "自动匹配（按账号）": "auto (by account)",
+  "手动指定": "pinned (manual)",
+  "唯一安装": "single installation"
 }

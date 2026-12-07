@@ -4,18 +4,25 @@
       config:
         baseUrl: 'https://api.github.com'
         appName: ''
-        publishBranch: 'main'
+        publishBranch: ''
         topic: 'dsh-plugin'
         marketIndexUrls: []
-        maxPushBytes: 8388608
+        maxPushBytes: 6291456
+        maxFilesPerCommit: 250
+        maxRepoFileBytes: 20971520
         proxy: ''
         proxyPorts: [7897, 7890, 1080, 10808, 10809, 2080, 8888]
         dnsServers: ['223.5.5.5', '119.29.29.29']
-        bypassHosts: true
+        bypassHosts: false
         caFile: ''
         requestTimeoutMs: 20000
-        npmUser: 'artbnjk'
+        npmUser: ''
         authMode: 'auto'
         patEnvName: 'GITHUB_TOKEN'
         publishMode: 'auto'
         readOnly: false
+        # D-13 write pacing, two classes: a resent issue/comment/merge is a
+        # duplicate (1/s), a resent blob/tree/commit is not (5/s, and gitWrite
+        # already replays 5xx). Both fall back to these defaults when invalid.
+        writeThrottlePerSecond: 1
+        gitWritePerSecond: 5

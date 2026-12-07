@@ -1,6 +1,6 @@
 {
   "name": "dsh-github-console",
-  "version": "0.9.7",
+  "version": "0.10.0",
   "type": "module",
   "license": "MIT",
   "description": "GitHub console for DeepSeek Harness: GitHub App sign-in, repository browsing, issues/pulls/CI, plugin publishing with market checks, npm release via GitHub Actions, and a self-hosted market index",
@@ -24,8 +24,14 @@
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
-  "scripts": { "test": "node --test test/pure.test.mjs test/collect.test.mjs" },
-  "files": ["lib", "test", "scripts", ".github",
+  "scripts": {
+    "test": "node --test --experimental-test-isolation=none test/pure.test.mjs test/collect.test.mjs test/chunk.test.mjs test/compat.test.mjs test/network.test.mjs test/npm.test.mjs test/installation.test.mjs test/secure.test.mjs test/approval.test.mjs test/idempotency.test.mjs test/flows/oauth.test.mjs test/flows/manifest.test.mjs test/flows/push.test.mjs test/flows/protected.test.mjs test/flows/retry.test.mjs test/flows/publish.test.mjs",
+    "acceptance": "node scripts/acceptance.mjs",
+    "commit-check": "node scripts/commit-check.mjs",
+    "check-release": "node scripts/check-release.mjs",
+    "gate": "node scripts/check.mjs && node scripts/check-i18n.mjs && node scripts/check-release.mjs && npm test && node scripts/acceptance.mjs && node scripts/commit-check.mjs"
+  },
+  "files": ["lib", "test", "scripts", ".github", "docs",
     "index.js",
     "client.js",
     "cordis.patch.yml",
@@ -33,6 +39,9 @@
     "icon.svg",
     "assets",
     "README.md", "README.en.md", "screenshots.json",
+    "CHANGELOG.md",
+    "SECURITY.md",
+    "commitlint.config.mjs",
     "LICENSE"
   ],
   "dsh": {
@@ -45,6 +54,6 @@
     }
   },
   "engines": {
-    "dsh": ">=0.2.1-rc.4"
+    "dsh": ">=0.2.1-0 <0.3.0-0"
   }
 }
