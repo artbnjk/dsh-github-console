@@ -5,6 +5,33 @@ Format: one entry per released version, produced by changesets
 not run locally; `scripts/check-release.mjs` is what keeps the four copies of the
 version string in step until it is.
 
+## 0.10.2
+
+一个**静默失败**的 bug（D-16），影响「市场索引」的本地副本。无新配置项，无破坏性变更。
+
+### D-16 本地市场索引副本不再静默失步
+
+0.10.0/0.10.1 里 `persistLocalIndex` 被拆成了「空的外层函数 + 内层函数」：外层接收 `cfg` 却什么都不做，
+内层用到 `cfg` 却没收到它。结果每次调用都抛 `cfg is not defined`，而两个调用点都写成
+`.catch(() => {})` —— **异常被吞掉**。
+
+症状很安静：`plugin_market_index` 的**仓库副本**正常推进（pin 到当前提交），**本地副本**一直停在上一版
+的 pin。于是下一次 `plugin_publish` 会从磁盘收集这份旧文件、把仓库里新鲜的索引覆盖回去，同时
+「本机可读的市场索引」也一直指向旧提交。两次发布（0.10.0、0.10.1）都是这个状态，是我手工把本地文件
+对齐回来才发现的。
+
+修复：
+
+- `lib/market.mjs` 的 `persistLocalIndex(cfg, dir, doc)` 改回单个函数（写文件、返回路径）；
+- 两个调用点（工具 `plugin_market_index` 与面板同名路由）不再吞异常，改为 `console.warn` 打印，
+  提交已经发生所以仍不让调用失败——但**它不再安静**；
+- 新增 `test/market-index.test.mjs`（3 例）：写入路径与内容回读一致、自动创建嵌套目录、
+  以及「必须返回路径、缺 `cfg` 必须 reject」——正是那次坏形态的回归守卫。
+
+### 已知偏差
+
+不变：`lib/gh.mjs` 1680、`lib/tools.mjs` 1170、`lib/idempotency.mjs` 370（均已在 `scripts/check.mjs` 登记理由）。
+
 ## 0.10.1
 
 0.10.0 发布后暴露的两个缺陷（D-14、D-15）。都是**安全/可用性修复**，没有新的配置项，也没有破坏性变更。

@@ -1,6 +1,6 @@
 {
   "name": "dsh-github-console",
-  "version": "0.10.1",
+  "version": "0.10.2",
   "type": "module",
   "license": "MIT",
   "description": "GitHub console for DeepSeek Harness: GitHub App sign-in, repository browsing, issues/pulls/CI, plugin publishing with market checks, npm release via GitHub Actions, and a self-hosted market index",
@@ -25,7 +25,7 @@
     "./icon": "./icon.svg"
   },
   "scripts": {
-    "test": "node --test --experimental-test-isolation=none test/pure.test.mjs test/collect.test.mjs test/chunk.test.mjs test/compat.test.mjs test/network.test.mjs test/npm.test.mjs test/installation.test.mjs test/secure.test.mjs test/approval.test.mjs test/idempotency.test.mjs test/connection.test.mjs test/flows/oauth.test.mjs test/flows/manifest.test.mjs test/flows/push.test.mjs test/flows/protected.test.mjs test/flows/retry.test.mjs test/flows/publish.test.mjs",
+    "test": "node --test --experimental-test-isolation=none test/pure.test.mjs test/collect.test.mjs test/chunk.test.mjs test/compat.test.mjs test/network.test.mjs test/npm.test.mjs test/installation.test.mjs test/secure.test.mjs test/approval.test.mjs test/idempotency.test.mjs test/connection.test.mjs test/market-index.test.mjs test/flows/oauth.test.mjs test/flows/manifest.test.mjs test/flows/push.test.mjs test/flows/protected.test.mjs test/flows/retry.test.mjs test/flows/publish.test.mjs",
     "acceptance": "node scripts/acceptance.mjs",
     "commit-check": "node scripts/commit-check.mjs",
     "check-release": "node scripts/check-release.mjs",
