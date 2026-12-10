@@ -6,7 +6,8 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { bypassReason, shouldBypass } from '../lib/pure.mjs'
+import { bypassReason, codeFromMessage, shouldBypass } from '../lib/pure.mjs'
+import { bypassDecision, describeFetchFailure } from '../lib/http.mjs'
 import { hostsFilePath, parseHosts, readHostsFile } from '../lib/hosts.mjs'
 
 test('hijack to 127.0.0.1 plus an untrusted certificate bypasses', () => {
@@ -45,6 +46,38 @@ test('shouldBypass survives a missing argument', () => {
   assert.equal(shouldBypass(), false)
   assert.equal(shouldBypass({}), false)
   assert.equal(shouldBypass({ hostsHit: '127.0.0.1' }), false)
+})
+
+test('the bypass decision is the replay gate, not just "was this a hijack"', () => {
+  const hijack = { hostsHit: '127.0.0.1', errorCodes: ['UNABLE_TO_VERIFY_LEAF_SIGNATURE'] }
+  // A GET/PUT may always be replayed; a POST only when the failure provably
+  // happened before the request line was sent (a TLS rejection is such a case).
+  assert.match(bypassDecision({ ...hijack, idempotent: true }), /证书不受信/)
+  assert.match(bypassDecision({ ...hijack, idempotent: false }), /证书不受信/)
+  // A timeout may strike after delivery, so a POST must not be replayed over it —
+  // even though `shouldBypass()` still calls it a hijack.
+  const timeout = { hostsHit: '127.0.0.1', errorCodes: ['ETIMEDOUT'] }
+  assert.equal(bypassDecision({ ...timeout, idempotent: false }), '')
+  assert.equal(bypassDecision({ ...timeout, idempotent: true }), '', 'a timeout is not proof of a hijack')
+  // Settings and an already-active bypass both turn it off.
+  assert.equal(bypassDecision({ ...hijack, idempotent: true, cfgBypass: true }), '')
+  assert.equal(bypassDecision({ ...hijack, idempotent: true, bypassed: 'hosts→回环 + 证书不受信' }), '')
+  // No hijack proof, no bypass.
+  assert.equal(bypassDecision({ hostsHit: '', errorCodes: ['UNABLE_TO_VERIFY_LEAF_SIGNATURE'], idempotent: true }), '')
+})
+
+test('a certificate failure reported as text only is still recognised as one', () => {
+  // The host's fetch says "unable to verify the first certificate" with no code,
+  // while plain Node puts UNABLE_TO_VERIFY_LEAF_SIGNATURE on `cause.code`. Both
+  // shapes must reach the same decision — the text-only shape is why the bypass
+  // never fired on this machine while the accelerator was on (0002 §8.9).
+  const text = 'unable to verify the first certificate; if the root CA is installed locally, try running Node.js with --use-system-ca'
+  assert.equal(codeFromMessage(text), 'UNABLE_TO_VERIFY_LEAF_SIGNATURE')
+  const described = describeFetchFailure(Object.assign(new Error('fetch failed'), { cause: Object.assign(new Error(text), {}) }))
+  assert.deepEqual(described.codes, ['UNABLE_TO_VERIFY_LEAF_SIGNATURE'])
+  assert.match(bypassDecision({ hostsHit: '127.0.0.1', errorCodes: described.codes, idempotent: true }), /证书不受信/)
+  // An unknown message keeps its text, so a later reader still sees the real error.
+  assert.equal(codeFromMessage('socket hang up'), '')
 })
 
 test('parseHosts reads comments, several aliases, case and CRLF', () => {

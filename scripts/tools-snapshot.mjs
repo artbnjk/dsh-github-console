@@ -21,11 +21,25 @@ import { pathToFileURL } from 'node:url'
 const root = path.resolve(import.meta.dirname, '..')
 export const SNAPSHOT_PATH = path.join(root, 'test', 'fixtures', 'tools.snapshot.json')
 
-/** Stable JSON: object keys sorted at every level, arrays keep their order. */
+/**
+ * Stable JSON: object keys sorted at every level, arrays keep their order.
+ *
+ * `undefined` is treated exactly like an absent key, because that is what the
+ * fixture round-trip does: `--write` serialises with `JSON.stringify`, which
+ * drops keys whose value is `undefined`, so a captured tool carrying
+ * `description: undefined` would be written without the key and then read back
+ * without it. Mapping `undefined` to `null` instead (the previous behaviour)
+ * made the live side carry `"description":null` while the fixture carried no
+ * key at all — an unfixable DRIFT that `--write` could not repair.
+ *
+ * Inside an array `undefined` still becomes `null`, matching `JSON.stringify`.
+ */
 export function canonical(value) {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`
   if (value && typeof value === 'object') {
-    const keys = Object.keys(value).sort()
+    const keys = Object.keys(value)
+      .filter((key) => value[key] !== undefined)
+      .sort()
     return `{${keys.map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}`
   }
   return JSON.stringify(value === undefined ? null : value)
@@ -124,6 +138,27 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     const body = `{\n  "count": ${document.count},\n  "tools": [\n${lines.join(',\n')}\n  ]\n}\n`
     fs.writeFileSync(SNAPSHOT_PATH, body, 'utf8')
     console.log(`wrote ${path.relative(root, SNAPSHOT_PATH)}: ${document.count} tools`)
+    // Read the file back and compare against the live surface. `JSON.stringify`
+    // drops `undefined` keys and rejects `NaN`/`Infinity` to `null`, so a tool
+    // definition can in principle be unrepresentable in the fixture; without
+    // this the very next `checkSnapshot()` would report DRIFT that no amount of
+    // re-running `--write` could ever clear.
+    const written = JSON.parse(fs.readFileSync(SNAPSHOT_PATH, 'utf8').replace(/^\uFEFF/, ''))
+    const expected = written.tools.map(canonical)
+    const live = document.tools.map(canonical)
+    const problems = []
+    if (written.count !== document.count) problems.push(`fixture holds ${written.count} tools, ${document.count} were captured`)
+    for (let index = 0; index < Math.max(expected.length, live.length); index++) {
+      if (expected[index] === live[index]) continue
+      const name = document.tools[index] ? document.tools[index].name : `#${index}`
+      problems.push(`not round-trippable through JSON: ${name}`)
+    }
+    if (problems.length) {
+      for (const problem of problems) console.error(`- ${problem}`)
+      console.error('tools snapshot: WRITE DID NOT ROUND-TRIP (fixture left as written)')
+      process.exit(1)
+    }
+    console.log('tools snapshot: fixture round-trips')
   } else {
     const result = await checkSnapshot()
     for (const problem of result.problems) console.error(`- ${problem}`)

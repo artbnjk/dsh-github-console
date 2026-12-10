@@ -9,19 +9,22 @@
  *   github-console/app      { appId, pem, slug, name, htmlUrl, owner, clientId, clientSecret }
  *   github-console/install  { id, account, permissions }   (which installation to use)
  *   github-console/bridge   { token }                      (panel API bearer token)
+ *   github-console/workspace { owner, name, source, boundAt, gitRoot } (current repo)
  * Installation access tokens are memory-only with a one hour life.
  */
 import { hostCompatible, probeHost, readHostVersionInfo } from './lib/compat.mjs'
 import { createApprovalGate } from './lib/approval.mjs'
 import { createAppContext, normalizeConfig, PREFIX } from './lib/context.mjs'
 import { createWorkspacePaths } from './lib/discover.mjs'
-import { createGithub } from './lib/gh.mjs'
+import { appendAudit, createGithub } from './lib/gh.mjs'
 import { createTransport } from './lib/http.mjs'
 import { createJobStore } from './lib/jobs.mjs'
 import { npmPublishState, publishWorkflowYaml } from './lib/npm.mjs'
 import { createPanel } from './lib/panel.mjs'
+import { connectionSnapshot, createProposals } from './lib/proposals.mjs'
 import { branchProtection, gitWrite, publishBranchOf, pushFiles, pushViaPullRequest } from './lib/publish.mjs'
 import { createTools } from './lib/tools.mjs'
+import { createWorkspace } from './lib/workspace.mjs'
 
 /* ------------------------------------------------------------------ */
 /* Host compatibility                                                  */
@@ -66,7 +69,13 @@ function createCompat(ctx) {
 
 export const inject = ['tools']
 
-export function apply(ctx, rawConfig) {
+/**
+ * The host calls `apply(ctx, config)` and nothing else. The third argument is a
+ * node:test seam only: it can replace the ledger factory so a test can count
+ * constructions (module-level mocking needs a runner flag this project does not
+ * pass), and nothing a host supplies, a tool call or a panel route can reach it.
+ */
+export function apply(ctx, rawConfig, seams = {}) {
   const cfg = normalizeConfig(rawConfig)
   // Probed before anything else registers, so a broken host is reported by the
   // panel that did come up instead of only by a missing tool.
@@ -81,34 +90,88 @@ export function apply(ctx, rawConfig) {
   // Relative plugin directories resolve against the calling session's working
   // directory, then the deployment default (lib/discover.mjs).
   const { resolveDir, discover } = createWorkspacePaths(ctx)
-  const panel = createPanel({ ctx, cfg, gh, compat, jobs, app, resolveDir, discover, transport })
+  // 0004: the proposal ledger is bound to the connection that created the
+  // proposal, so a switch voids it instead of migrating it. The panel approves
+  // in it and the `gh_approvals` tool reads, rejects and executes in it.
+  //
+  // 0004 §6.3 degradation, judged on use instead of once here. The rule it
+  // protects: without a panel nothing can ever approve a proposal, so creating
+  // the ledger would leave the agent queueing actions nobody can release —
+  // `gh_approvals` answers PANEL_UNAVAILABLE instead. Reading
+  // `features.panelRoutes` at apply time broke that rule's own premise: a host
+  // that mounts `webServer` later (attachWeb below) does get the panel, so the
+  // queue must exist, but the apply-time probe was false and the ledger stayed
+  // null forever. Reachability is now the *fact* — `app.bridge.attached`, set
+  // only after `register()` really ran — and not the probe, because a webServer
+  // with `getOrigin` and no `register` satisfies the probe and can never mount;
+  // trusting the probe would rebuild the same unreleasable queue. The first real
+  // use creates the ledger, every later use reuses that instance.
+  let ledger = null
+  const proposalsOf = () => {
+    if (ledger) return ledger
+    if (!app.bridge.attached) return null
+    ledger = (seams.createProposals || createProposals)({
+      resolveConnection: async () => connectionSnapshot(await gh.resolveAuth()),
+      appendAudit,
+      // 0004 §7.1: the compensation is itself a GitHub write, so it is handed to
+      // gh rather than performed here — which is what keeps call()'s read-only
+      // gate, the capability matrix and the audit row in front of it.
+      runUndo: (record, row) => gh.undoProposal(record, row),
+    })
+    return ledger
+  }
+  const workspace = createWorkspace({ ctx, cfg })
+  // F-01: the panel serves the command catalog, but the tools read the panel's
+  // bridge status, so the registry has to be assembled after the panel. The
+  // holder keeps that order without a second copy of the surface: the panel gets
+  // a getter, and the array it returns is the same array the host registers.
+  const registry = { definitions: [] }
+  const panel = createPanel({
+    ctx,
+    cfg,
+    gh,
+    compat,
+    jobs,
+    app,
+    resolveDir,
+    discover,
+    transport,
+    proposalsOf,
+    workspace,
+    toolDefinitions: () => registry.definitions,
+  })
 
   // A host that mounts webServer later still gets the routes, exactly once; the
   // names below are what the pre-split wiring used.
   const handlePanelHttp = panel.handleHttp
-  const bridgeInfo = panel.bridgeInfo
 
   const attachWeb = (webServer) => {
     if (!webServer || app.bridge.attached) return
+    // The order of the next two statements is the whole guarantee. `attached` is
+    // what `/api/status` (and `gh_status`) reports as `bridge.webAttached`, so
+    // claiming it before the capability check made a host whose webServer has no
+    // `register` read as "mounted" while nothing was mounted — the same
+    // "reported the failure as a success" defect this bundle keeps hunting. It
+    // was also irreversible: the guard above reads `attached`, so the false claim
+    // refused every later attempt, including a late `ctx.inject` callback with a
+    // working server. Return first, claim only what really happened.
+    if (typeof webServer.register !== 'function') return
+    // Set before `register` hands the handler over, because it is also what
+    // `proposalsOf()` reads: the ledger may already be asked for inside the same
+    // tick, and a ledger built after this fact is a ledger with an approver.
     app.bridge.attached = true
-    if (typeof webServer.register === 'function') {
-      ctx.effect(() =>
-        webServer.register({
-          kind: 'prefix',
-          path: PREFIX,
-          handler: (request, response) => handlePanelHttp(request, response, new URL(request.url || '/', 'http://127.0.0.1')),
-        }),
-      )
-    }
-    if (typeof webServer.tapIndex === 'function') {
-      ctx.effect(() =>
-        webServer.tapIndex((html) => {
-          const payload = JSON.stringify(bridgeInfo()).replace(/</g, '\\u003c')
-          const script = `<script>window.__DGH_BRIDGE__=${payload}</script>`
-          return html.includes('</head>') ? html.replace('</head>', `${script}</head>`) : `${html}${script}`
-        }),
-      )
-    }
+    ctx.effect(() =>
+      webServer.register({
+        kind: 'prefix',
+        path: PREFIX,
+        handler: (request, response) => handlePanelHttp(request, response, new URL(request.url || '/', 'http://127.0.0.1')),
+      }),
+    )
+    // N-01: no tapIndex / index-inject hook here any more. Both used to publish the
+    // bridge token into the page as `window.__DGH_BRIDGE__`, which handed the
+    // panel's only credential to every script in the document. The client half now
+    // asks `${PREFIX}/bridge` for an HttpOnly cookie instead, so the page keeps
+    // working while the token stays unreadable from inside it.
   }
 
   const existingWeb = ctx.get('webServer')
@@ -120,15 +183,6 @@ export function apply(ctx, rawConfig) {
       }),
     )
   }
-
-  // The index-inject event is the documented way to publish a window global for
-  // the client half; keep it as well because tapIndex is not always available.
-  ctx.effect(() =>
-    ctx.on('webserver/index-inject', (table) => {
-      const info = bridgeInfo()
-      if (info.token) table.push({ kind: 'global', name: '__DGH_BRIDGE__', value: info })
-    }),
-  )
 
   // D-12: one listener, bound to this plugin's effect so a reload removes it. It
   // answers `ask` only for this bundle's destructive tools and only when an
@@ -148,11 +202,17 @@ export function apply(ctx, rawConfig) {
     discover,
     transport,
     approval,
+    proposalsOf,
+    workspace,
     bridgeStatus: panel.bridgeStatus,
     webOrigin: panel.webOrigin,
     attachIndexToMarket: panel.attachIndexToMarket,
   })
   for (const definition of tools) ctx.effect(() => ctx.tools.register(definition))
+  // Published after registration so the palette's first read already sees the
+  // whole surface; before this line `/api/commands` answers an empty catalog,
+  // which the panel renders as "no commands" rather than as a failed load.
+  registry.definitions = tools
 }
 
 // Exported for scripts/ and node:test only: the host reads `inject` and `apply`

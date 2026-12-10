@@ -2,82 +2,44 @@
 
 [English](README.en.md) | 中文
 
-DSH 的 GitHub 插件：在你自己的账号下注册一个私有 GitHub App，然后用左侧栏面板或 Agent 工具完成仓库浏览、文件读写、Issue / PR / Actions 查看，把本地插件发布到 GitHub，并在 GitHub Actions 里发 npm、生成自建市场索引。
+DSH 的 **GitHub 控制台**：左侧栏一个面板，把仓库、Issue / PR / Actions、讨论、本地改动和发布流程放在一起；面板之外，同一批能力也以 **21 个** Agent 工具的形式交给模型。第一次打开**不需要登录**——它只读本地文件，先扫描工作区、列出可发布的插件并做离线体检；要连 GitHub 时才在你自己的账号下注册一个私有 GitHub App，私钥只写入 DSH 凭据服务。
 
 ## 装在哪
 
-- 左侧栏「**GitHub 控制台**」页签 → 主面板（状态 / 仓库 / 收件箱 / 发布 / 市场 / 看板 / 审计）
-- 设置页同名分区 → 同一个面板
-- 仓库页可以打开文件、点「编辑」直接提交到默认分支（带 sha 冲突保护，不自动开 PR）
-- Agent 工具（**41 个**，由代码生成核对）：gh_status, gh_auth, gh_audit, gh_repos, gh_tree, gh_file_read, gh_file_write, gh_issues, gh_issue_create, gh_issue_comment, gh_pulls, gh_pull_create, gh_pull_merge, gh_pull_detail, gh_pull_comment, gh_pull_review, gh_issue_update, gh_actions, gh_actions_rerun, gh_actions_log, gh_workflows, gh_workflow_dispatch, gh_notifications, gh_notifications_read, gh_code_search, gh_releases, gh_commits, gh_compare, gh_batch, gh_board, gh_ui, plugin_discover, plugin_preflight, plugin_publish, plugin_publish_status, plugin_release_asset, plugin_npm_publish, plugin_market_index, plugin_market_attach, plugin_market_probe, plugin_market_readiness
-- 连接方式 5 种：GitHub App 安装、App 用户授权（OAuth 回调）、**设备码授权（Device Flow）**、个人访问令牌、环境变量
+面板：左侧栏「**GitHub 控制台**」页签；设置页里的同名分区打开的是同一个面板。
 
-两份随包文档值得先看一眼：**`docs/SELF-TEST.md`** 是陌生人照着敲就能跑完的自测清单（12 步，每步「命令 / 期望 / 失败时怎么办」），**`CHANGELOG.md`** 的 0.10.0 条目逐条写了本轮改了什么、用哪条验收判定。
+| 页 | 看什么 |
+|---|---|
+| **总览** | 版本 / 连接 / 只读闸门，顶部常驻健康条（配额 · 令牌续签 · 审计体积 · 宿主兼容） |
+| **仓库** | 五个子页签：**文件** / **分支与标签** / **Issue·PR 看板** / **讨论** / **本地改动** |
+| **收件箱** | 拉取式（本机没有公网入口，不接收 webhook）：等你处理的 issue / PR |
+| **动态** | 最近的事件 |
+| **设置** | 四页：**连接方式** / **审批队列** / **发布与市场** / **审计** |
+
+- 仓库页可以打开文件、点「编辑」直接提交到默认分支（带 sha 冲突保护，不自动开 PR）。
+- Agent 工具（**21 个**，由代码生成核对，`scripts/check.mjs` 按代码注册数比对）：gh_status, gh_auth, gh_audit, gh_ui, gh_approvals, gh_repos, gh_files, gh_issues, gh_pulls, gh_actions, gh_notifications, gh_code_search, gh_releases, gh_commits, gh_discussions, gh_projects, gh_gists, gh_batch, plugin_publish, plugin_release, plugin_market —— 读取与写入按 `action` 分在一个工具里，例如 `gh_pulls#merge` 要审批而 `gh_pulls#list` 是读。
+- **连接方式 5 种**：GitHub App 安装、App 用户授权（OAuth 回调）、**设备码授权（Device Flow）**、个人访问令牌、环境变量。
+- 面板与工具面是同一批能力：两边都从唯一出口 `gh.call()` 出去，所以只读开关、能力校验与审计留痕对谁发起都一致。
+
+两份随包文档值得先看一眼：**`docs/SELF-TEST.md`** 是陌生人照着敲就能跑完的自测清单（13 步，每步「命令 / 期望 / 失败时怎么办」），**`CHANGELOG.md`** 的 0.12.0 条目逐条写了这一版改了什么、用哪条验收判定。
+
+## 图标与截图
+
+- 插件图标：`icon.svg`（本插件的 Manifest 用 SVG，DSH 接受）。
+- 位图图标：`assets/icon-512.png`、`icon-180.png`、`icon-96.png`，供商店卡片类列表使用（它们只收 GitHub 托管的 PNG/JPEG/WebP，拒收 SVG 与第三方图床）。
+- 面板截图（真机截取，`screenshots.json` 指定顺序，1–8 张，现在是四张）。截图前点一下面板里的「**隐私：开**」：本机路径会显示成 `~/…`、本地插件名显示成 `@local/•••`、installation id 打码，分享出去不泄露机器信息：
+
+| 总览（含健康条四项） | 仓库（五个子页签） | 讨论 | 设置 → 发布与市场 |
+|---|---|---|---|
+| ![总览：版本/连接/只读闸门 + 配额·令牌·审计体积·宿主兼容](assets/screenshots/01-overview.png) | ![仓库：文件 / 分支与标签 / Issue·PR 看板 / 讨论 / 本地改动](assets/screenshots/02-repos.png) | ![讨论：列表读一页，开贴与删帖在工具面](assets/screenshots/04-discussions.png) | ![发布与市场是设置里的一页，含首次引导卡](assets/screenshots/03-settings-publish.png) |
+
+> 审计页有意不对外发：它的每一行就是证据，`action` 里带真实 installation id，改写等于伪造证据（见 `docs/SELF-TEST.md` §13.6）。
 
 ## 第一次打开：不需要先登录
 
 面板顶部会扫描你的工作区（`workspaceRegistry` 里登记的项目目录），列出所有声明了 `dsh.bundle.patch` 的插件，点「体检」直接出报告——**扫描与体检只读本地文件，不上传、不需要 GitHub 账号**。没扫到就在卡片里填一个父目录再扫。
 
 体检通过后再点「发布」，向导只问三件事：**要发布的插件、发布到哪个账号、仓库名**（默认取 `package.json` 的名字）。分支、Release 说明、npm 发布都收在「高级设置」里。
-
-## 发布到 npm（向导式，在 GitHub Actions 里跑）
-
-面板「发布 → 高级设置 → npm 发布」里点一次「检查状态」，插件会告诉你现在处在哪一步，并按步给按钮和可复制值：
-
-| 状态 | 面板显示 | 你要做的 |
-|---|---|---|
-| `needs-first-publish` | 「第一步：先在 npm 上发一次」+ 3 条步骤 | 建 npm granular token → 打开 Secrets 页面 → 新建 secret 名为 `NPM_TOKEN`（面板里有复制按钮）→ 回来点「生成 workflow 并触发发布」 |
-| `ready` | 「已就绪」+ 5 个待填值，每个带「复制」 | 到 npm 的 Trusted Publisher 页面填 Provider / 用户 / 仓库 / workflow 文件名 / 允许动作，填一次即可 |
-| `needs-workflow` | 提示缺 workflow | 点「生成 workflow 并触发发布」 |
-
-面板给的 npm 令牌页地址跟随**当前登录的 GitHub 账号**（`https://www.npmjs.com/settings/<login>/tokens`）；还没连上 GitHub 时给通用入口 `https://www.npmjs.com/settings/`，不再猜一个用户名。想固定成某个账号就显式配 `npmUser`。
-
-为什么还要人工：npm 只允许给**已存在**的包配置 Trusted Publisher（[npm docs](https://docs.npmjs.com/trusted-publishers/)），而且这台机器没有 npm，所以首次发布走「GitHub Actions + NPM_TOKEN」这条路；之后一律 OIDC，不再需要任何密钥。
-
-## 安装方式（三选一，都不需要 npm）
-
-```
-# 1. git 方式（钉住提交，最稳）
-dsh plugin add git+https://github.com/artbnjk/dsh-github-console.git#<commit>
-
-# 2. Release 附件（下载 .tgz，解压后用 Plugins → Add plugin 指向目录）
-#    固定名的资产：releases/latest/download/dsh-github-console.tgz
-#    带版本号的资产：releases/download/v<版本>/dsh-github-console-<版本>.tgz
-
-# 3. 自建市场索引：把索引地址加进 设置 → 插件 → 发现 / 市场源，然后一键安装
-http://127.0.0.1:<DSH 端口>/github-console/market/index.json
-```
-
-## 图标与截图
-
-- 插件图标：`icon.svg`（本插件的 Manifest 用 SVG，DSH 接受）。
-- 位图图标：`assets/icon-512.png`、`icon-180.png`、`icon-96.png`，供商店卡片类列表使用（它们只收 GitHub 托管的 PNG/JPEG/WebP，拒收 SVG 与第三方图床）。
-- 面板截图（真机截取，`screenshots.json` 指定顺序，1–8 张）。截图前点一下面板里的「**隐私：开**」：本机路径会显示成 `~/…`、本地插件名显示成 `@local/•••`、installation id 打码，分享出去不泄露机器信息：
-
-| 状态页 | 发布页 | 市场页 | 仓库页 |
-|---|---|---|---|
-| ![状态：App、installation、令牌有效期、能力矩阵](assets/screenshots/01-status.png) | ![发布向导：三步表单与本地发现](assets/screenshots/02-publish.png) | ![市场：索引生成与一键加入市场源](assets/screenshots/03-market.png) | ![仓库：文件树、代码搜索与提交历史](assets/screenshots/04-repos.png) |
-
-| 收件箱 | 看板 | 审计 |
-|---|---|---|
-| ![收件箱：通知、Issue/PR、批量操作](assets/screenshots/05-inbox.png) | ![看板：四列状态与统计](assets/screenshots/06-board.png) | ![审计：写操作留痕，可按被拒/成功筛选](assets/screenshots/07-audit.png) |
-
-## 上架 dshmarket（awesome-dsh-plugin 列表）
-
-那是**中央目录**：提 PR 到 `awesome-dsh-plugin/awesome-dsh-plugin`，一个 PR 最多 3 条，CI 会检查条目数、`dsh.bundle`、仓库年龄 ≥1 天、awesome-lint 与双语。面板里点「检查能否上 dshmarket」会把这几条逐项跑一遍，并给出可直接粘贴的条目字段（`url / name / category / icon / tarball`）。
-
-与自建索引的区别：自建索引是**你自己的 JSON + git 源**，加进市场源立刻可见、无需审核；dshmarket 列表是**集中收录**，需要 PR 合并后才进目录（两种可以并存）。
-
-## 自建市场索引（一键接入）
-
-「市场」页两步：
-
-1. **生成 / 更新市场索引** → 生成 format-1 的 `market/index.json` 提交进仓库（Git 源 + 当前提交，含图标、标题、描述、keywords、`engines.dsh`），并缓存一份在凭据服务里；
-2. **一键加入 DSH 市场源** → 直接调 `pluginMarket.setIndexes` 写入你的市场源列表，然后**立刻用市场服务回读一次**（`search`）当作自证：返回条目名与默认版本，说明 Discover 能读到。
-
-给的地址是插件自己的同源路由 `http://127.0.0.1:<端口>/github-console/market/index.json`，图标同源提供在 `/github-console/icon.svg`。这样即使 `raw.githubusercontent.com` 或 CDN 在你的网络里不可达，本机也能装。分享给别人时用仓库里的公开地址。
-
-注意：市场服务有 10 分钟缓存，刷新索引后要等缓存过期（或重启）才看到新版本号。
 
 ## 首次连接（三步）
 
@@ -105,6 +67,9 @@ App 装在个人账号和一个组织下时，**不需要在面板里切来切�
 | `github-console/app` | App ID、PEM 私钥、slug、client_id/secret | manifest 回调自动写入 |
 | `github-console/install` | 选中的 installation（含 `pinned` / `byOwner`） | 面板/工具 |
 | `github-console/bridge` | 面板 API 的 Bearer 令牌 | 插件自建并持久化 |
+| `github-console/oauth-callback` | 回调式 App 用户授权（access / refresh token） | `action=oauth-start` 走完浏览器回调 |
+| `github-console/oauth-device` | 设备码式 App 用户授权（access / refresh token） | `action=device-start` + `device-poll` |
+| `github-console/oauth` | 0.10.2 及以前的**共用**槽，只读不写 | 升级后首次读槽时惰性迁移，**永不自动删除** |
 
 - 安装令牌**不落盘**，只在内存缓存 1 小时，提前 5 分钟续签。
 - 面板只拿状态（是否已配置、账号、到期时间），永远拿不到私钥或令牌。
@@ -121,8 +86,8 @@ App 装在个人账号和一个组织下时，**不需要在面板里切来切�
 | **个人访问令牌（PAT）** | 面板粘贴，存进凭据服务，只显示末四位 | 用户级能力全开（含通知、代码搜索、个人仓建仓） | 长期令牌，建议 fine-grained + 有效期 |
 | **环境变量** | 配置 `patEnvName`（默认 `GITHUB_TOKEN`），值不落盘 | 同 PAT | 你自己管理变量 |
 
-- 选择存进 `github-console/active`，切换不会丢另一种连接的凭据；`authMode` 可固定成 `app|oauth|pat|env`。
-- **记住的选择是偏好，不是锁**（0.10.1 起）：上次用的那种连接先试，失败时其余连接照常兜底；只有 `authMode` 是显式钉死。**过期且刷新失败的 OAuth 令牌会被跳过**，不再交给 GitHub（否则每个调用都回一句不透明的 `Bad credentials`），`gh_status.connections.oauth` 的 `expired` / `refreshable` / `reason` 与面板提示会告诉你「重新授权一次」。
+- 选择存进 `github-console/active`，切换不会丢另一种连接的凭据；`authMode` 可固定成 `auto|app|pat|env|oauth-callback|device`。
+- **记住的选择是偏好，不是锁**（0.10.1 起）：上次用的那种连接先试，失败时其余连接照常兜底；只有 `authMode` 是显式钉死。**过期且刷新失败的 OAuth 令牌会被跳过**，不再交给 GitHub（否则每个调用都回一句不透明的 `Bad credentials`），`gh_status.connections` 的 `oauth-callback` 与 `oauth-device` 两个条目各自报 `expired` / `refreshable` / `reason`（两个槽的到期时间与 refresh token 互不相干），面板提示会告诉你「重新授权一次」。
 - **通知只有 PAT / 环境变量能读**：GitHub 不对 GitHub App 令牌（含 App 用户令牌）开放 `/notifications`，实测返回 `Resource not accessible by integration`。
 - 面板「状态 → 连接方式」显示**能力矩阵**（代码读写 / PR / Issue / Actions / Workflow / 管理 / 通知 / 代码搜索），灰度即代表当前连接做不到。
 - **只读降级**：`readOnly: true` 时，**任何**写请求（面板路由或 Agent 工具）都在唯一出口 `gh.call()` 被拒绝并留痕，不依赖各工具自觉。
@@ -136,15 +101,48 @@ App 装在个人账号和一个组织下时，**不需要在面板里切来切�
 - 被拒时返回的是宿主自己的错误码——`APPROVAL_REJECTED`（拒绝）/ `APPROVAL_CANCELLED`（撤回）/ `APPROVAL_UNAVAILABLE`（没有审批通道），**一个 GitHub 请求都不会发出去**，审计里也不会多出写行；
 - 宿主没有挂载审批服务时**降级**：工具仍然要求 `confirm: true`，审计行记 `approval: 'unavailable'`（面板状态与 `gh_status` 都能看到这个降级）；
 - 打开 issue、重开 issue、改标签这类非破坏动作**不弹审批卡**——否则你会被训练成不看就点「允许」；
-- 面板里自己点的写操作**不走审批卡**（面板没有 agent，审批缝到不了它）：审计行记 `approval: 'panel-nonce'`，`detail` 里加 `via=panel`。这是「人自己点的」通道标记，不是服务端一次性 nonce 校验（面板写仍由同源 + 桥令牌保护，见「已知偏差」）。
+- 面板里自己点的写操作**不走审批卡**（面板没有 agent，审批缝到不了它）：审计行记 `approval: 'panel-nonce'`，`detail` 里加 `via=panel`。
+- **判定不再按工具名**：判定表（`docs/decisions/0003`）现在是 **23 条 A / 27 条 C / 1 条继承**，`gh_status.approval.asksFor` 由它生成 **23 条**，格式是 `<tool>[#<action>][:<key>=<value>]`（附 `asksForFormat`），只列**闸门层能判定**且**确实注册了**的条目。`gh_batch` 的 `reopen` / `label` / `comment` 不再弹审批卡（它们是 `close` 的撤销或追加式写）；关闭 issue 以 `gh_issues#update:state=closed` 这样的条件条目出现。
+- **提案队列（面板）**：A 级动作可以先落成一条提案（`POST /github-console/api/proposals`），由人在面板里批准。提案账本 `proposals.ndjson` 与审计是两份文件：**账本写失败会阻塞**（`LEDGER_WRITE_FAILED`），审计写失败仍然只吞掉。nonce 只存 sha256、明文只在创建响应里返回一次；错 5 次提案作废；`GET /api/proposals` 与 `gh_approvals#list` 都**剥掉 nonce**。
+- **面板的「审批队列」页只能查看与拒绝**：`gh_approvals#approve` 与面板批准走的是同一条账本路径，而执行一条已批准提案需要创建提案时返回的明文 nonce——它只出现一次、不落盘、`list` 又剥掉，所以**没有任何界面能重放它**。这是 nonce 存储规则（0004 §6.3 第 2 点）的直接后果，不是遗漏：批准通道目前只有宿主审批卡与 `confirm: true` 两条，面板页因此明示「只能查看与拒绝」。
+- **Agent 不能自批**：`pending → executing` 一律抛 `PROPOSAL_NOT_APPROVED`。这是安全边界，不是可配置项。
 
 审批策略是 `never` 时破坏性动作一律被拒；无人值守场景请改用面板路径或开 `readOnly`。
 
-## 发布一个插件
+## 讨论与 Projects v2：这一版新增的两个面
 
-面板「发布」页填两样：本地插件目录（绝对路径或相对工作区）、目标 `owner/repo`（**仓库必须已存在**并授权给 App）。
+### 讨论（`gh_discussions`，7 个 `action`）
 
-发布步骤（全部通过 GitHub REST 完成，不需要本机 git，也不执行任何 `npm install` / `prepare` / `postinstall`）：
+`list` / `detail` / `comment` / `answer` / `close` / **`create`** / **`delete`**。Discussions 在 GitHub 上没有 REST 端点，**只有 GraphQL 一条路**，但出口仍然是 `gh.call()`，所以只读闸门、能力校验与审计行都在原地。面板的「讨论」页签读的是 `list` 那一页。
+
+- **`create`（开贴，免审）**：`title` 与**分类**必填，`body` 可省略。分类的参数名是 `category`——给分类**名字**（大小写不敏感地匹配该仓库的分类，匹配不到就把可用分类列在错误里）或直接给 `DC_…` / `DIC_…` id；`categoryId` 是同一个参数的 GraphQL 拼法，**两个同给即拒**。分类**没有默认值、不猜第一个**（它决定这条讨论出现在谁的视野里）。追加式写，可带 `idempotencyKey`，重试不会开第二条。
+- **`delete`（删帖，A 级）**：只收 `number`。整条讨论连同全部回复一起消失，**GitHub 没有恢复端点**，所以它要 `confirm: true` 且走审批卡；`close` 至少还能在网页上 reopen，`delete` 连 reopen 的对象都没有。
+- **`close` 也是 A 级**：`reason` 是 `RESOLVED` / `OUTDATED` / `DUPLICATE`，默认 `RESOLVED`，答案里回 `previousState`。
+- 能力边界：写动作走 `repoWrite`。App 需要 Discussions 的写权限；**缺权限时你看到的是 GitHub 的原始 GraphQL 错误，不是 `NO_CAPABILITY`**——因为这里刻意没有新增能力键（加错会让所有 App 连接的写一起被拒）。
+
+### 仓库级 Projects v2（`gh_projects`，第 21 个工具）
+
+四个 `action`：`list` / `add` / `set-field` / `remove`。只做**仓库级**看板，用户级与组织级不在这个工具里（那是另一套 id 空间），所以参数形状与其余工具一致：`owner` + `name`。
+
+- `project` 是**看板 URL 里的数字**，不是 `PVT_…` 节点 id；四个 action 都要它。
+- `list`：一页条目 + 字段值，游标分页（把 `pageInfo.cursor` 发回来取下一页，**不自己翻到底**）。
+- `add`：`content { type: 'issue' | 'pull_request', number }`，节点 id 由工具体解析（不接受自由 `contentId`）；支持 `idempotencyKey`。
+- `set-field`：`field` 给字段名或 `PVTF_…` / `PVTSSF_…` id（一个名字匹配到多个字段就拒，不 first-one-wins）；`value` 是 `{ text } | { number } | { date } | { singleSelectOptionId } | { iterationId }` 五选一；它先读当前值并作为 `previous` 回传，**把 `previous` 发回去就是撤销**。
+- `remove`（A 级）：把条目从项目里删掉，并把它的字段值作为 `previous` 回传——status / iteration / 自定义字段的值随条目一起消失，事后读不回来（issue / PR 本体还在）。
+- 能力边界：写动作**复用 `repoWrite`**，没有新增 `projectWrite`。App 需要被授予 Projects 权限（`organization_projects` / `repository_projects`），或用带 `project` scope 的用户令牌；**缺权限时是 GitHub 的 GraphQL 错误（`INVALID`），不是 `NO_CAPABILITY`**。
+- 面板**暂无项目页签**：Projects v2 目前只有工具面（见「已知限制」）。
+
+## 发布插件（控制台的一部分）
+
+发布不是一个单独入口，而是**设置 → 发布与市场**这一页，加上工具面的 `plugin_publish` / `plugin_release` / `plugin_market`。面板与工具调用同一个 job 状态机，所以从哪边发起，步骤、审计与失败提示都一样。
+
+### 发布向导（三步）
+
+面板「发布」页填两样：本地插件目录（绝对路径或相对工作区）、目标 `owner/repo`（**仓库必须已存在**并授权给 App）。向导只问三件事——要发布的插件、发布到哪个账号、仓库名（默认取 `package.json` 的名字）；分支、Release 说明、npm 发布都收在「高级设置」里。
+
+### 发布步骤
+
+全部通过 GitHub REST 完成，不需要本机 git，也不执行任何 `npm install` / `prepare` / `postinstall`：
 
 1. **体检** —— `package.json`（容忍 BOM）、`dsh.bundle.patch`、入口文件、README/LICENSE/.gitignore、疑似密钥正则、本机绝对路径、npm 同名同版本、**敏感文件名拦截**（`.env*`、`.npmrc`、`*.pem/key/p12`、`id_rsa*`、`credentials.json` 直接 block）、**按字节预算的丢弃**（一旦发生就 block，绝不静默）、**分支保护探测**
 2. **仓库** —— 确认仓库可访问（不存在时给出 `github.com/new?name=…` 链接）
@@ -161,6 +159,51 @@ App 装在个人账号和一个组织下时，**不需要在面板里切来切�
 探测失败记作 `unknown`，不会写成「未收录」——收录通常滞后 1–2 天。
 
 npm 与市场索引的探测走的是插件自己的传输层（同一个代理 / DNS / CA 设置），不会绕过你的网络配置。
+
+### npm 发布（向导式，在 GitHub Actions 里跑）
+
+面板「发布 → 高级设置 → npm 发布」里点一次「检查状态」，插件会告诉你现在处在哪一步，并按步给按钮和可复制值：
+
+| 状态 | 面板显示 | 你要做的 |
+|---|---|---|
+| `needs-first-publish` | 「第一步：先在 npm 上发一次」+ 3 条步骤 | 建 npm granular token → 打开 Secrets 页面 → 新建 secret 名为 `NPM_TOKEN`（面板里有复制按钮）→ 回来点「生成 workflow 并触发发布」 |
+| `ready` | 「已就绪」+ 5 个待填值，每个带「复制」 | 到 npm 的 Trusted Publisher 页面填 Provider / 用户 / 仓库 / workflow 文件名 / 允许动作，填一次即可 |
+| `needs-workflow` | 提示缺 workflow | 点「生成 workflow 并触发发布」 |
+
+面板给的 npm 令牌页地址跟随**当前登录的 GitHub 账号**（`https://www.npmjs.com/settings/<login>/tokens`）；还没连上 GitHub 时给通用入口 `https://www.npmjs.com/settings/`，不再猜一个用户名。想固定成某个账号就显式配 `npmUser`。
+
+为什么还要人工：npm 只允许给**已存在**的包配置 Trusted Publisher（[npm docs](https://docs.npmjs.com/trusted-publishers/)），而且这台机器没有 npm，所以首次发布走「GitHub Actions + NPM_TOKEN」这条路；之后一律 OIDC，不再需要任何密钥。
+
+### 自建市场索引（一键接入）
+
+「市场」页两步：
+
+1. **生成 / 更新市场索引** → 生成 format-1 的 `market/index.json` 提交进仓库（Git 源 + 当前提交，含图标、标题、描述、keywords、`engines.dsh`），并缓存一份在凭据服务里；
+2. **一键加入 DSH 市场源** → 直接调 `pluginMarket.setIndexes` 写入你的市场源列表，然后**立刻用市场服务回读一次**（`search`）当作自证：返回条目名与默认版本，说明 Discover 能读到。
+
+给的地址是插件自己的同源路由 `http://127.0.0.1:<端口>/github-console/market/index.json`，图标同源提供在 `/github-console/icon.svg`。这样即使 `raw.githubusercontent.com` 或 CDN 在你的网络里不可达，本机也能装。分享给别人时用仓库里的公开地址。
+
+注意：市场服务有 10 分钟缓存，刷新索引后要等缓存过期（或重启）才看到新版本号。
+
+### 上架 dshmarket（awesome-dsh-plugin 列表）
+
+那是**中央目录**：提 PR 到 `awesome-dsh-plugin/awesome-dsh-plugin`，一个 PR 最多 3 条，CI 会检查条目数、`dsh.bundle`、仓库年龄 ≥1 天、awesome-lint 与双语。面板里点「检查能否上 dshmarket」会把这几条逐项跑一遍，并给出可直接粘贴的条目字段（`url / name / category / icon / tarball`）。
+
+与自建索引的区别：自建索引是**你自己的 JSON + git 源**，加进市场源立刻可见、无需审核；dshmarket 列表是**集中收录**，需要 PR 合并后才进目录（两种可以并存）。
+
+## 安装方式（三选一，都不需要 npm）
+
+```
+# 1. git 方式（钉住提交，最稳）
+dsh plugin add git+https://github.com/artbnjk/dsh-github-console.git#<commit>
+
+# 2. Release 附件（下载 .tgz，解压后用 Plugins → Add plugin 指向目录）
+#    固定名的资产：releases/latest/download/dsh-github-console.tgz
+#    带版本号的资产：releases/download/v<版本>/dsh-github-console-<版本>.tgz
+
+# 3. 自建市场索引：把索引地址加进 设置 → 插件 → 发现 / 市场源，然后一键安装
+http://127.0.0.1:<DSH 端口>/github-console/market/index.json
+```
 
 ## 配置（`cordis.patch.yml` 的 config）
 
@@ -185,7 +228,7 @@ npm 与市场索引的探测走的是插件自己的传输层（同一个代理 
 | `npmWorkflow` | `publish.yml` | 仓库里 npm 发布 workflow 的文件名 |
 | `npmPollSeconds` | `90` | 触发后等待 run 结果的最长秒数 |
 | `marketIndexPath` | `market/index.json` | 提交到仓库的市场索引路径 |
-| `authMode` | `auto` | `auto|app|oauth|pat|env`，决定优先用哪种连接 |
+| `authMode` | `auto` | `auto|app|pat|env|oauth-callback|device`，决定优先用哪种连接 |
 | `patEnvName` | `GITHUB_TOKEN` | 环境变量令牌的变量名 |
 | `readOnly` | `false` | 打开后任何写请求在唯一出口被拒并留痕 |
 | `writeThrottlePerSecond` | `1` | 重复敏感的写（issue / 评论 / 合并 / 派发）每秒速率，上限 20 |
@@ -208,7 +251,7 @@ npm 与市场索引的探测走的是插件自己的传输层（同一个代理 
 
 GitHub 没有服务端幂等键，所以这件事只能客户端尽力而为：
 
-- 5 个创建类工具支持可选 `idempotencyKey`：`gh_issue_create`、`gh_issue_comment`、`gh_pull_create`、`gh_pull_comment`、`gh_workflow_dispatch`。同一个 key 第二次调用不发请求，直接返回第一次的结果并标记 `deduped: true`。
+- 5 个创建类动作支持可选 `idempotencyKey`：`gh_issues#create`、`gh_issues#comment`、`gh_pulls#create`、`gh_pulls#comment`、`gh_actions#dispatch`。同一个 key 第二次调用不发请求，直接返回第一次的结果并标记 `deduped: true`。（`gh_discussions#comment` 与 `gh_discussions#create`、`gh_gists#create`、`gh_projects#add` 也接受它，语义相同。）
 - 账本在本机：`$DSH_HOME/storages/dsh-github-console/idempotency.ndjson`，一行一条，保留 7 天（超过 2 MB 轮转 `.1`，与审计同策略）。
 - 创建 issue / PR 时前面还有一次按标题的搜索作为**辅助**提示（GitHub 搜索索引有延迟，命中会标 `foundBy: 'search'`）——账本是主判据，搜索只是补充。
 - **跨机器、跨会话去重不保证**：换台机器、换个 `$DSH_HOME` 就是一本新账。
@@ -216,31 +259,40 @@ GitHub 没有服务端幂等键，所以这件事只能客户端尽力而为：
 
 ## 工具参数要点
 
-41 个工具的名字与 schema 由 `test/fixtures/tools.snapshot.json` 逐字锁住（改名/丢项/改参数会让 `scripts/check.mjs` 变红），这里只列容易踩的新增参数：
+21 个工具的名字与 schema 由 `test/fixtures/tools.snapshot.json` 逐字锁住（改名/丢项/改参数会让 `scripts/check.mjs` 变红），这里只列容易踩的参数：
 
-- `idempotencyKey`（可选）：上面 5 个创建类工具。
-- `confirm`（必须为 `true`）：`gh_pull_merge`、`gh_actions_rerun`、`gh_batch`、`gh_workflow_dispatch`、`plugin_publish`、`plugin_npm_publish`、`plugin_release_asset`；`gh_issue_update` 只在 `state: closed` 时需要（重开不需要）。有审批通道时它是「这真是一次执行」的信号，没有审批通道时它是唯一的兜底确认。
+- `idempotencyKey`（可选）：`gh_issues#create`、`gh_issues#comment`、`gh_pulls#create`、`gh_pulls#comment`、`gh_actions#dispatch`、`gh_discussions#create`、`gh_discussions#comment`、`gh_gists#create`、`gh_projects#add`。
+- `confirm`（必须为 `true`）：`gh_pulls#merge`、`gh_pulls#review`（`event` 为 `APPROVE` / `REQUEST_CHANGES` 时，`COMMENT` 不需要）、`gh_actions#rerun`、`gh_actions#dispatch`、`gh_batch`、`gh_releases#create`、`gh_releases#asset`、`gh_files#write`、`gh_issues#update`（**任何**更新都要，不只是关闭）、`gh_discussions#answer`、`gh_discussions#delete`、`gh_projects#set-field`、`gh_projects#remove`、`plugin_publish#publish`、`plugin_publish#resume`、`plugin_release#asset`、`plugin_release#npm_publish`。有审批通道时它是「这真是一次执行」的信号，没有审批通道时它是唯一的兜底确认。
+- `category` / `categoryId`（讨论开贴）：给一个，不要给两个；分类必填。
+- `project` / `itemId`（Projects v2）：`project` 是看板 URL 里的数字，`itemId` 是 `list` 返回的 `items[].id`（同一个 issue 在两个项目里是两个 item id）。
 
 ## 测试与一致性
 
 ```bash
-npm test                            # 15 个文件、91 例（node --test，TAP 汇总）
-node scripts/check.mjs              # 工具数/版本/行数上限/导入方向/安全标记 + 工具快照
-node scripts/check-i18n.mjs         # t('…') 键 ↔ locale/panel-en.json，双向 MISSING/UNUSED
-node scripts/check-release.mjs      # package / PLUGIN_VERSION / CHANGELOG / market 索引版本一致
-node scripts/acceptance.mjs         # A01…A13 验收判定（FAIL 退出 1，SKIP 不退出）
+npm test                            # 48 个文件、454 例（453 pass / 1 skipped；node --test，TAP 汇总）
+node scripts/check.mjs              # 工具数 21 / 版本 / 行数上限 / 导入方向 / 安全标记 + 工具快照
+node scripts/check-i18n.mjs         # t('…') 键 ↔ locale/panel-en.json，双向 MISSING/UNUSED（当前 478/478）
+node scripts/check-release.mjs      # package / PLUGIN_VERSION / CHANGELOG / market 索引版本一致（当前 0.12.0）
+node scripts/gates.mjs              # 22 项门禁（当前 22/22）
+node scripts/acceptance.mjs         # A01…A15 验收判定（FAIL 退出 1，SKIP 不退出）
 node scripts/commit-check.mjs       # 提交信息规范（本地无 git 时打印 SKIP(no-git)）
 ```
 
-`npm run gate` 把上面六条串成一条（CI 的 `ci.yml` 跑的是同一组）。**沙箱 / Windows 注意**：`node --test` 直接跑会 `spawn EPERM`，必须带 `--experimental-test-isolation=none` 并显式列出测试文件——`npm test` 已经这样展开，手动跑单个文件时也要带上。
+`npm run gate` 把上面七条串成一条（CI 的 `ci.yml` 跑的是同一组）。**沙箱 / Windows 注意**：`node --test` 直接跑会 `spawn EPERM`，必须带 `--experimental-test-isolation=none` 并显式列出测试文件——`npm test` 已经这样展开，手动跑单个文件时也要带上。
 
-模块地图（`index.js` 只做装配，167 行；业务都在 `lib/` 的 20 个模块里，各自只做一件事）：
+模块地图（`index.js` 只做装配，233 行；业务都在 `lib/` 的 61 个模块里，各自只做一件事，下表是撑起结构的 30 个）：
 
 | 模块 | 职责 |
 |---|---|
 | `lib/gh.mjs` | 单一写闸门 `call()`（readOnly / 能力 / 审计）、GitHub API 封装、`gh_status` 状态 |
-| `lib/http.mjs` | 传输层：代理 / DNS / hosts 绕行 / CA / 超时 / 重试 / 节流 |
-| `lib/tools.mjs` | 41 个工具定义与执行 |
+| `lib/http.mjs` | 传输层：代理 / DNS / hosts 绕行 / CA / 超时 / 重试 / 节流；`PLUGIN_VERSION` 也在这里 |
+| `lib/tools.mjs` | 5 个控制台工具（status / auth / audit / ui / approvals）与派发给其余工具模块的入口 |
+| `lib/tools-repo.mjs` | 8 个仓库工具（files / issues / actions / notifications / code_search / releases / commits / batch） |
+| `lib/tools-git.mjs` | `gh_repos` 的仓库记录与 refs 动作 |
+| `lib/tools-pulls.mjs` | `gh_pulls`（含合并门禁） |
+| `lib/tools-social.mjs` | `gh_discussions` 与 `gh_gists` 两个工具定义 |
+| `lib/tools-projects.mjs` | `gh_projects` 的工具定义与四段前置说明 |
+| `lib/tools-plugin.mjs` | 3 个发布工具（publish / release / market） |
 | `lib/panel.mjs` | 同源 `/github-console` 路由、桥令牌、面板 API |
 | `lib/publish.mjs` | 体检、Git Data 分批推送、PR 回退、Release、分支解析 |
 | `lib/jobs.mjs` | 发布 job 状态机（preflight → repo → push → topics → release → market） |
@@ -248,7 +300,11 @@ node scripts/commit-check.mjs       # 提交信息规范（本地无 git 时打�
 | `lib/chunk.mjs` | 分批分区（≤250 文件 / ≤6 MiB，按目录聚合） |
 | `lib/assets.mjs` | tarball 打包与 Release 资产上传 |
 | `lib/install.mjs` | installation 解析（仓库 → 账号 → 硬指定）与按 id 的令牌缓存 |
-| `lib/approval.mjs` | 破坏性集合、`tools/pre-execute` 审批闸门、`approval` 审计标记 |
+| `lib/approval.mjs` | `tools/pre-execute` 审批闸门与 `approval` 审计标记（判定在 `lib/destructive.mjs`） |
+| `lib/destructive.mjs` | 判定表本体：23 条 A / 27 条 C / 1 条继承，行是数据、一个循环生成 intent |
+| `lib/discussions.mjs` | 讨论的 GraphQL 文档与整形（列表 / 详情 / 评论 / 标答案 / 关闭 / 开贴 / 删帖） |
+| `lib/gists.mjs` | Gist 的五个 REST 端点与 `PAT_REQUIRED` 缺口 |
+| `lib/projects.mjs` | 仓库级 Projects v2 的 GraphQL 操作与字段值投影 |
 | `lib/idempotency.mjs` | 幂等账本与写节流双桶 |
 | `lib/compat.mjs` | 宿主版本判定与启动能力探测 |
 | `lib/hosts.mjs` | hosts 文件解析（绕行前的证据） |
@@ -259,10 +315,15 @@ node scripts/commit-check.mjs       # 提交信息规范（本地无 git 时打�
 | `lib/market.mjs` | 市场索引生成 / 上架规则 / 探测与本地副本同步 |
 | `lib/npm.mjs` | npm 发布状态机与 workflow YAML |
 
-`test/pure.test.mjs`、`test/collect.test.mjs`、`test/chunk.test.mjs` 等覆盖纯规则；`test/flows/*` 用假传输层 + 假 ctx 跑 oauth / manifest / push / protected / retry 五条关键路径；`test/approval.test.mjs`、`test/idempotency.test.mjs`、`test/installation.test.mjs` 覆盖审批、幂等与多安装解析。
+`test/pure.test.mjs`、`test/collect.test.mjs`、`test/chunk.test.mjs` 等覆盖纯规则；`test/flows/*` 用假传输层 + 假 ctx 跑 oauth / manifest / push / protected / retry 五条关键路径；`test/approval.test.mjs`、`test/idempotency.test.mjs`、`test/installation.test.mjs` 覆盖审批、幂等与多安装解析，`test/projects.test.mjs`、`test/discussions-gists.test.mjs` 覆盖这一版新增的两个面。
 
 ## 已知限制
 
+- **撤销窗口只有 5 分钟，且只覆盖 2 条提案**：面板「审批队列」里一条 `done` 提案可撤销，当且仅当它在 `docs/decisions/0003` §2 的「能否撤销」列是「是 / 部分」**且**撤销本身不是 A 级动作。按此规则当前只有 `gh_issues#update:state=closed`（**部分**：`state_reason` 不恢复）与 `gh_batch:op=close`（完整无损）。窗口从 **`done` 事件的 `finishedAt`** 起算，不是创建或批准时刻；读不到 `finishedAt` 时撤销通道**关闭**（fail-closed），不会退化成「从现在开始算」。撤销只走面板，Agent 无入口；撤销授权后 60 秒内不确认即作废；撤销 nonce 连续失败 5 次只关闭该提案的撤销通道，**不会**把 `done` 提案转成 `voided`。若 `undone` 事件行丢失，面板显示「撤销结果未知，需人工确认」，**绝不自动重发**——远端可能已经撤销过一次。
+- **当前仓库切换会做工作区干净校验，但只对能定位到的本地 git 仓库**：插件**直接读 `.git/` 文件**判断是否「脏」（不执行 git 命令、不调用 git 二进制），五条判据——①工作树有未提交改动（含未跟踪文件）②本地分支比 `refs/remotes/origin/<branch>` **多出提交**（`ahead > 0`）③detached HEAD ④有进行中的 rebase/merge/cherry-pick/revert/bisect ⑤`index.lock` 存在——命中任一条就抛 `WORKSPACE_DIRTY` 并列出命中编号，绑定不写入。读不懂 `.git/`（pack 解压失败、index 版本不支持、对象缺失）抛 `WORKSPACE_UNREADABLE`，**不会**当成干净放行。
+  定位不到仓库根（宿主没给工作目录、调用方也没显式传）时**不校验**，返回 `checked: false` 与原因（`no-root` / `no-git`），**界面必须明说这次没校验**——「没检查」与「检查过且干净」是两件事。
+  已知边界：`bare` 仓库与没有工作树的目录**不校验**（无处可丢）；`skip-worktree` 条目（稀疏检出里未落盘的文件）**不视为删除**，`intent-to-add` 仍按真实改动报脏；②在遍历不到提交图时（浅克隆、缺对象、单边超 2000 提交）退回「sha 不等即脏」，因此**可能把「已提交但没推送」报脏**，只落后的分支不报脏；只读仓库根与各级 `.gitignore` 及 `.git/info/exclude`，**不读全局 excludesFile**，不支持 `.gitignore` 字符类（`[abc]`）；子模块目录不算未跟踪；**只有换行符（LF/CRLF）变化的改动视为干净**（`autocrlf=false` 的 git 会报脏）；不读 `.gitattributes`。
+  绑定同样**不检查仓库是否可访问**：那需要一次 GitHub 请求，会把「设当前仓库」变成一次隐式外呼；可访问性由第一次真实调用去发现。
 - **个人仓库创建不在 API 内**：GitHub App 安装令牌结构上无法调用 `POST /user/repos`。请先建仓，或建空仓后让插件推送。
 - **不在本机执行 npm**：npm 发布通过 GitHub Actions + Trusted Publisher（OIDC）完成；本机没有任何 npm 调用，也不保存 npm 令牌。
 - 不自动提交第三方市场 PR：awesome-dsh-plugin 的条目录入仍需你提一次 PR（面板可生成条目字段）。
@@ -272,24 +333,41 @@ node scripts/commit-check.mjs       # 提交信息规范（本地无 git 时打�
 - 推送后的执行位校验只能读回 GitHub 侧结果；本机是 Windows 时本地 `chmod` 语义受限，执行位规则的单元测试因此只在 Linux CI 上真跑。
 - **GHES 未实测**：`baseUrl` 指向 GHES 只按 GitHub REST 的路径实现，没有真实环境验证。
 - **含 `/` 的分支名未实测**：`feature/x` 这类分支名在 API 路径里的编码（`%2F`）没有真实跑过；稳妥做法是用不含斜杠的发布分支。
+- **`gh_notifications#mark_read` 一次只能标一条**：GitHub 对这个端点不返回逐条结果，批量标读会出现「部分成功但看不出来」的状态，所以只接受单个 `threadId`（或 `all: true` 整体标读）。这是 0002 收敛时收窄的能力，不是回归。
 - **跨机器幂等不保证**：账本在本机，换机器 / 换 `$DSH_HOME` 等于新账。
+- **23 个 A 级动作里只有 2 个能在工具内撤销**：`gh_issues#update:state=closed`（用 `state=open` 重开，但 `state_reason` 不会恢复）、`gh_batch:op=close`（用 `op=reopen` 重开**已成功关闭**的那些项，且只有这一条的撤销是完整无损的）。`gh_files#write` 虽然能手工写回旧内容，但它是 **C 级**、永远不会成为提案，**不在撤销窗口内**，也不计入这 23 个 A 级动作。**删除仓库、删除标签、删除里程碑、`update-branch`、`revert` 都没有工具内的撤销路径**：删仓不可恢复；删标签会让**所有打了它的 issue 失去关联**（`DELETE` 回 204 不返回受影响清单，工具会先读一遍再删，但只覆盖一页 100 条）；删里程碑会把它从所有 issue 上摘掉且编号不复用；`update-branch` 是一次真合并写入，撤销要把 ref 指回旧 sha 而本插件没有移动已有 ref 的能力；`revert` 产生新 commit，再 revert 一次是「撤销的撤销」。**删除或覆盖 Actions 密钥（`gh_repos#secret-delete`、`gh_repos#secret-set` 带 `overwrite: true`）也在其中**——GitHub 结构上从不回传密钥的值，所以删掉或覆盖之后，**旧值谁都拿不回来**；能写一个新值不等于能恢复旧值。重建只能用手上留的那份。合并 PR、重跑、触发 workflow、创建 Release / 上传资产、发布插件与 npm **在工具内也都撤不回来**——撤销要么在工具外，要么等于再跑一次 A 级动作。关讨论（`gh_discussions#close`）与删 Gist（`gh_gists#delete`）同样没有工具内撤销：前者得去 GitHub 重新打开，后者根本没有恢复端点。**删讨论（`gh_discussions#delete`）与删项目条目（`gh_projects#remove`）也没有**：前者连 reopen 的对象都没有，后者丢的是条目上的字段值（status / iteration / 自定义字段），issue / PR 本体还在。
+- **受保护分支的文件写在工具层被拒**：闸门只看得到 `exec.arguments`，判不了「分支是否受保护」，所以这条**不进 `asksFor`**，改由工具自己查保护状态并抛 `BRANCH_PROTECTED`。读不到保护设置（`protected: null`）时不拦截，交给 contents API 自己拒。
+- **Projects v2 只有工具面，面板暂无项目页签**：「讨论」页签也只读列表，开贴 / 删帖、加条目 / 改字段 / 移条目都只在工具面（`gh_projects` / `gh_discussions`）。面板不做管理员式的批量整理，是刻意的：那些动作需要 `confirm` 与审批，而面板没有 agent。
+- **App 安装令牌写讨论 / 项目需要对应权限，缺权限报 GitHub 原始错误**：这两个面复用了已有能力键（`repoWrite`），所以 App 没被授予 Discussions 写权限或 Projects 权限时，你看到的是 GitHub 的 GraphQL 错误（`INVALID`），**不是 `NO_CAPABILITY`**。补救：给 App 加权限后重新授权，或改用带 `project` scope 的用户令牌。
+- **提案队列依赖面板**：宿主没有 webServer 就没有面板，提案队列不可用（`PANEL_UNAVAILABLE`），A 级动作退回宿主审批卡，再退回 `confirm: true`。
+- **跨进程提案不去重**：与幂等账本同一条诚实边界——本机账本不承诺跨机器去重，也不承诺多进程互斥；两个进程可能为同一意图各落一条提案。
+- **设备码槽没有清除入口**：`gh_auth` 的 11 个 `action` 里只有 `oauth-clear`，而它**只清 callback 槽**（返回值里的 `deviceKept` 告诉你设备码授权还在）。要清设备码槽，只能重新走一次 `device-start` + `device-poll` 覆盖它，或到凭据服务里手工删 `github-console/oauth-device`。
+- **老凭据不会自动清理**：升级前写在 `github-console/oauth` 的记录只读不写、迁移时也不删（留着才能回滚）。要清就显式去凭据服务里删。
 - **节流会拖慢批量发布**：重复敏感的写 1 次/秒是刻意的；一次大发布里 Git Data 写按 `gitWritePerSecond`（默认 5/s）走，批间还至少隔 1 秒。嫌慢就调这两个速率（封顶 20），但不要关掉它。
+- **工具结果按 24 KB 截断**（`lib/budget.mjs`）：超限时数组砍尾、长字符串砍尾，并附 `truncated`（`limitBytes` / `bytes` / `originalBytes` / `dropped[{path,kept,had}]`）。`total` 恒为 `null`——`had` 是这一页的条数，不是服务端总数，所以界面写「总数未知」而不是一个编出来的数字。要拿全量请分页或缩小 `limit`。JSON 不可表达的值（循环引用、BigInt）原样返回，不做截断。
+- **审计行可重放，但命令里没有令牌、也没有请求体**：`replay.command` 用 `$GITHUB_TOKEN` 占位；写请求用 `-d @body.json` 并标 `bodyRequired: true`，因为审计按设计不记录请求体（密文与评论正文都在里面）。一行一条命令，调用方自己补 body。
+- **条件读只覆盖 `GET`**：`If-None-Match` + 304 复用上次答案（缓存上限 120 条，按 `方法+URL`）。**写请求一律不走条件请求**——缓存答案不能替写操作判断状态。`gh_status.stats` 里的 `notModified` 是 304 命中数，`cached` 是当前持有验证器的端点数。
+- **健康条会显示「未知」，那不等于「正常」**：配额读不到（没有连接、`/rate_limit` 失败）时是 `unknown`，不是绿色。健康条本身不花配额——它只读 `gh_status` 已经取回的数据加一次本地 `stat`。
+- **键盘流只在输入框外生效**：`?` `:` `/` `j` `k` `Enter` 在 `input` / `textarea` / `select` 里一律放过，打字不会被吞。`j`/`k` 只作用于收件箱的 PR 列表。
 
 ## 已知偏差（诚实记录）
 
-- **三处行数上限相对方案表格上浮**：`lib/gh.mjs` 1680（0.10.1 为 D-14/D-15 上调 40 行，已登记）、`lib/tools.mjs` 1170、`lib/idempotency.mjs` 370。这些数字是「逐字迁移后的真实体量 + 余量」，不是新的目标值；上限只写在 `scripts/check.mjs` 的 `LINE_LIMITS` 里，调高必须连带说明理由。**待办**：`createGithub()` 仍是约 1.6k 行的单个闭包，下一步先拆 OAuth 那一簇（token / refresh / status / device flow → `lib/oauth.mjs`），再按请求族继续拆。
+- **三处行数上限相对方案表格上浮**：`lib/gh.mjs` 1680（0.10.1 为 D-14/D-15 上调 40 行，已登记）、`lib/idempotency.mjs` 370、`lib/destructive.mjs` 550（D6 之后实测 476/550，上限没有再动）。这些数字是「逐字迁移后的真实体量 + 余量」，不是新的目标值；上限只写在 `scripts/check.mjs` 的 `LINE_LIMITS` 里，调高必须连带说明理由。**`lib/discussions.mjs` 是这一版新增的一处**：340 → 380（实测 378），理由是两个新的常量文档加 `create` 要的分类查询，已在 `LINE_LIMITS` 旁边写明。**`lib/tools.mjs` 是反例**：41→18 之后文本反而变长（每个工具的 description 重写、`action` 分支展开），所以没有抬上限，而是按职责拆成 `lib/tools.mjs`(350) / `lib/tools-repo.mjs`(500) / `lib/tools-plugin.mjs`(340) 三个模块，三者共用同一个 `register`，审批包装与注册顺序因此不可能分叉。
 - **D-09 只落配置与校验脚本**：本机没有 git，不跑 `changeset version`；版本四处一致靠 `scripts/check-release.mjs` 与人工步骤保证。
 - **D-10 的本地门禁是安全空转**：`SKIP(no-git)` 不算通过，真门禁在 CI（`commitlint` / `scripts/commit-check.mjs`）。
-- **面板写路径没有一次性 nonce**：`approval: 'panel-nonce'` 目前只是通道标记（`usingApproval('panel-nonce')` + `detail` 带 `via=panel`），没有「服务端下发、单次有效」的 nonce 校验；面板写仍靠同源路由 + 桥令牌（恒定时间比较）保护。方案 §4.12 第 6 条想要的那层校验列为待办。
+- **面板普通写仍没有一次性 nonce**：`approval: 'panel-nonce'` 对 `/api/*` 的普通写仍然只是通道标记（`usingApproval('panel-nonce')` + `detail` 带 `via=panel`），靠同源路由 + 桥令牌（恒定时间比较）保护。**提案批准路径已经做实**：每条提案一个 nonce，服务端存 sha256、单次有效、`safeEqual` 常数时间比较、失败 5 次作废。两者不是一回事，别把 `app.ui.nonce`（切 tab 用）当安全 nonce。
+- **提案的执行入口还没接**：`proposals.execute()`（`approved → executing → done/failed`）已经实现并有测试，但调用它的 `gh_approvals` 工具属于工具面收敛那一批；现在面板批准只把提案转成 `approved`，不会自己发 GitHub 请求。
+- **提案 nonce 只能在创建时拿到**：去重命中的提案不补发 nonce（补发等于让一个过期页面批掉一条你没在看的提案），要重新发起请先 `reject` 再建。
 
 ## 安全
 
 - 私钥、安装令牌、桥令牌只在 Host 侧；面板用同源 `/github-console/api/*` + `Authorization: Bearer`，无令牌返回 401，令牌比较是恒定时间（先 sha256 摘要再 `timingSafeEqual`）。
+- **桥令牌两种传输**（0.11.0 修正）：默认是 HttpOnly + `SameSite=Strict` 的 cookie，页面脚本读不到值；但真实宿主里面板可能跑在不透明源的表面上，cookie 会被直接丢弃（症状：`bridge.token ok=true` 之后每次 `/api/*` 都是 `cookie=absent`，整页 401）。因此新增一条**同样在宿主围栏之后**的 `GET /github-console/bridge/token` 作为兜底，客户端只在 cookie 路径失败后才用它，且令牌只存在内存里（不进 `localStorage`、不进 DOM、不进页面全局）。两条通道的取用都有审计行（`bridge.token` / `bridge.token-bearer`），被拒时记 `bridge.reject`（只记存在性与长度，不记值）。详见 `docs/decisions/0008` §7。
 - **HTTP 路由走宿主的信任围栏**（0.10.1 起）：除市场索引外，每个 `/github-console/*` 请求先问 `ctx.connection.requestRejection()`——宿主的 Host/Origin 白名单挡 DNS rebinding 与跨站调用，未认证调用者得 401，被拒时按 403/401 直接回绝、不进入业务分支。`gh_status.bridge.admission` 显示围栏是否生效（宿主没挂 `connection` 服务时降级为桥令牌校验并如实标注）。
 - **市场索引有意匿名**：`/github-console/market/index.json` 不过围栏，因为宿主侧的市场读取器抓取时不带浏览器会话；索引内容与仓库里那份 JSON 相同，不含任何秘密。
 - 回调与 setup 路由只在本机 webServer 上注册，不额外开端口。
 - 所有对外错误信息不含凭据原文。
-- **单一写闸门**：`readOnly`、能力校验与审批标记都在 `gh.call()` 这条出口上，工具与面板路由共用，无法绕过；每个写请求（成功或被拒）都写审计。
+- **单一写闸门**：`readOnly`、能力校验与审批标记都在 `gh.call()` 这条出口上，工具与面板路由共用，无法绕过；每个写请求（成功或被拒）都写审计。**这一版新增的两个 GraphQL 面（讨论、Projects v2）也走同一个出口**，没有第二条出网路径。
 - **审计轮转**：`audit.ndjson` 超过 2 MB 时改名为 `audit.ndjson.1`（只保留上一份），长期运行不会撑爆磁盘。
 - **限流可见**：面板状态页显示 core / search / graphql 的剩余额度与重置时间（每分钟最多读一次）。
 

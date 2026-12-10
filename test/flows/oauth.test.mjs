@@ -43,7 +43,7 @@ const APP = {
 function handler(script, config = {}) {
   const fake = fakeTransport(script)
   const credentials = fakeCtx({ credentials: { 'github-console/app': APP } })
-  const gh = createGithub(credentials.ctx, testConfig({ authMode: 'oauth', ...config }), fake)
+  const gh = createGithub(credentials.ctx, testConfig({ authMode: 'oauth-callback', ...config }), fake)
   return { fake, credentials, gh }
 }
 
@@ -75,15 +75,15 @@ test('oauth exchange makes one POST, stores the token, and the next read asks no
   assert.equal(sent.code, 'the-one-time-code')
   assert.equal(sent.redirect_uri, CALLBACK)
 
-  assert.equal(credentials.writeCount('github-console/oauth'), 1)
-  assert.equal(credentials.payload('github-console/oauth').accessToken, 'gho_once')
-  assert.equal(credentials.payload('github-console/oauth').scope, 'repo,read:user')
+  assert.equal(credentials.writeCount('github-console/oauth-callback'), 1)
+  assert.equal(credentials.payload('github-console/oauth-callback').accessToken, 'gho_once')
+  assert.equal(credentials.payload('github-console/oauth-callback').scope, 'repo,read:user')
 
   // The second read reuses the cache: no request at all, not even a cheap one.
   const before = fake.calls.length
   const first = await gh.resolveAuth()
   const second = await gh.resolveAuth()
-  assert.equal(first.kind, 'oauth')
+  assert.equal(first.kind, 'oauth-callback')
   assert.equal(first.token, 'gho_once')
   assert.equal(second.token, 'gho_once')
   assert.deepEqual(fake.calls.slice(before), [])
@@ -93,12 +93,12 @@ test('oauth exchange makes one POST, stores the token, and the next read asks no
 test('a stored oauth token is used without calling the token endpoint', async () => {
   const fake = fakeTransport([])
   const credentials = fakeCtx({
-    credentials: { 'github-console/oauth': { accessToken: 'gho_cached', expiresAt: Date.now() + 3600 * 1000 } },
+    credentials: { 'github-console/oauth-callback': { accessToken: 'gho_cached', expiresAt: Date.now() + 3600 * 1000 } },
   })
-  const gh = createGithub(credentials.ctx, testConfig({ authMode: 'oauth' }), fake)
+  const gh = createGithub(credentials.ctx, testConfig({ authMode: 'oauth-callback' }), fake)
 
   const auth = await gh.resolveAuth()
-  assert.equal(auth.kind, 'oauth')
+  assert.equal(auth.kind, 'oauth-callback')
   assert.equal(auth.token, 'gho_cached')
   // No token endpoint call, no /user sweep: the record is the answer.
   assert.deepEqual(fake.calls, [])
@@ -125,14 +125,14 @@ test('a refused exchange stores nothing and leaves the state retryable', async (
   assert.equal(begun.callbackRegistered, true) // already registered: no PATCH
 
   await assert.rejects(() => gh.completeOAuth('expired-code', begun.state, ORIGIN), /code passed is incorrect/)
-  assert.equal(credentials.payload('github-console/oauth'), undefined)
-  assert.equal(credentials.writeCount('github-console/oauth'), 0)
+  assert.equal(credentials.payload('github-console/oauth-callback'), undefined)
+  assert.equal(credentials.writeCount('github-console/oauth-callback'), 0)
 
   // The same state still works: the callback is the only way back after a
   // mistyped/expired code, and retiring the state on failure would force the
   // user to start the whole registration again.
   await gh.completeOAuth('fresh-code', begun.state, ORIGIN)
-  assert.equal(credentials.payload('github-console/oauth').accessToken, 'gho_after_retry')
+  assert.equal(credentials.payload('github-console/oauth-callback').accessToken, 'gho_after_retry')
   assert.equal(fake.count('POST', '/login/oauth/access_token'), 2)
 })
 

@@ -2,82 +2,44 @@
 
 English | [中文](README.md)
 
-A GitHub plugin for DSH: register a private GitHub App under your own account, then use a sidebar panel or agent tools to browse repositories, read and write files, review issues / pull requests / Actions, publish local plugins to GitHub, release to npm from GitHub Actions, and generate a self-hosted market index.
+The **GitHub console** for DSH: one sidebar panel that brings repositories, issues, pull requests and Actions, discussions, local changes and the publishing flow together; outside the panel the same surface is also **21** agent tools. The first open needs **no sign-in** — it only reads local files, scanning your workspaces for publishable plugins and running the checks; GitHub is contacted only once you register a private GitHub App under your own account, and the private key is written to the DSH credential service.
 
 ## Where it lives
 
-- Sidebar entry **GitHub console** → the main panel (Status / Repositories / Inbox / Publish / Market / Board / Audit)
-- A section with the same name in Settings → the same panel
-- The repositories tab opens files and commits edits straight to the default branch (sha conflict protection, no automatic pull request)
-- Agent tools (**41**, checked against the code): gh_status, gh_auth, gh_audit, gh_repos, gh_tree, gh_file_read, gh_file_write, gh_issues, gh_issue_create, gh_issue_comment, gh_pulls, gh_pull_create, gh_pull_merge, gh_pull_detail, gh_pull_comment, gh_pull_review, gh_issue_update, gh_actions, gh_actions_rerun, gh_actions_log, gh_workflows, gh_workflow_dispatch, gh_notifications, gh_notifications_read, gh_code_search, gh_releases, gh_commits, gh_compare, gh_batch, gh_board, gh_ui, plugin_discover, plugin_preflight, plugin_publish, plugin_publish_status, plugin_release_asset, plugin_npm_publish, plugin_market_index, plugin_market_attach, plugin_market_probe, plugin_market_readiness
-- Five connection kinds: GitHub App installation, App user authorization (OAuth callback), **device-code authorization (Device Flow)**, personal access token, environment variable
+Panel: the **GitHub console** entry in the sidebar; the section with the same name in Settings opens the same panel.
 
-Two shipped documents are worth opening first: **`docs/SELF-TEST.md`** is a 12-step self-test a stranger can run verbatim (command / expected output / what to do when it fails), and **`CHANGELOG.md`** carries the item-by-item 0.10.0 entry that says what changed and which acceptance check proves it.
+| Page | What it shows |
+|---|---|
+| **Overview** | version / connection / read-only gate, plus the health strip on top (quota · token renewal · audit size · host compatibility) |
+| **Repositories** | five sub-tabs: **Files** / **Branches and tags** / **Issue and PR board** / **Discussions** / **Local changes** |
+| **Inbox** | pull-based (no public ingress here, so no webhooks): the issues and pull requests waiting for you |
+| **Activity** | recent events |
+| **Settings** | four pages: **Connections** / **Approvals** / **Publish and market** / **Audit** |
+
+- The repositories tab opens files and commits edits straight to the default branch (sha conflict protection, no automatic pull request).
+- Agent tools (**21**, checked against the code — `scripts/check.mjs` compares the list with the registrations): gh_status, gh_auth, gh_audit, gh_ui, gh_approvals, gh_repos, gh_files, gh_issues, gh_pulls, gh_actions, gh_notifications, gh_code_search, gh_releases, gh_commits, gh_discussions, gh_projects, gh_gists, gh_batch, plugin_publish, plugin_release, plugin_market — reads and writes of one area live in one tool behind an `action`, so `gh_pulls#merge` asks for approval while `gh_pulls#list` is a read.
+- **Five connection kinds**: GitHub App installation, App user authorization (OAuth callback), **device-code authorization (Device Flow)**, personal access token, environment variable.
+- The panel and the tools are the same surface: both leave through the single exit `gh.call()`, so the read-only switch, the capability check and the audit row behave the same whoever starts the call.
+
+Two shipped documents are worth opening first: **`docs/SELF-TEST.md`** is a 13-step self-test a stranger can run verbatim (command / expected output / what to do when it fails), and **`CHANGELOG.md`** carries the item-by-item 0.12.0 entry that says what this version changed and which acceptance check proves it.
+
+## Icon and screenshots
+
+- Plugin icon: `icon.svg` (DSH accepts SVG for a plugin's own manifest).
+- Raster icons: `assets/icon-512.png`, `icon-180.png`, `icon-96.png` for catalog cards, which only accept GitHub-hosted PNG/JPEG/WebP and reject SVG or third-party image hosts.
+- Panel screenshots (captured from a real install; `screenshots.json` sets their order, 1–8 images, four today). Turn on **Privacy: on** in the panel first: local paths render as `~/…`, local plugin names as `@local/•••`, and the installation id is masked, so a shared screenshot carries no machine detail:
+
+| Overview (with the health strip) | Repositories (five sub-tabs) | Discussions | Settings → Publish and market |
+|---|---|---|---|
+| ![Overview: version, connection, read-only gate, plus quota / token / audit size / host](assets/screenshots/01-overview.png) | ![Repositories: files, branches and tags, issue/PR board, discussions, local changes](assets/screenshots/02-repos.png) | ![Discussions: one page of the list; opening and deleting a thread live in the tool surface](assets/screenshots/04-discussions.png) | ![Publish and market is now one page inside settings, with the first-run card](assets/screenshots/03-settings-publish.png) |
+
+> The audit page is deliberately not published: its rows are the evidence itself and their `action` text carries real installation ids — rewriting that would falsify the trail (see `docs/SELF-TEST.md` §13.6).
 
 ## First open: no sign-in required
 
 The panel scans your workspace for plugin directories declaring `dsh.bundle.patch` and runs the checks on request — **scanning and checking read local files only; nothing is uploaded and no GitHub account is needed**. If the scan misses your checkout, type a parent directory and scan again.
 
 After the checks pass, the publish wizard asks three things: the plugin to publish, the account to publish to, and the repository name (defaults to the `package.json` name). Branch, release notes and npm publishing live under Advanced.
-
-## Publishing to npm (guided, runs in GitHub Actions)
-
-Click **Check state** under Publish → Advanced → npm. The panel tells you which step you are on and gives the button and copyable values for it:
-
-| State | Panel shows | You do |
-|---|---|---|
-| `needs-first-publish` | "First: publish once on npm" plus three steps | create an npm granular token → open the Secrets page → add a secret named `NPM_TOKEN` (copy button in the panel) → click "Generate the workflow and publish" |
-| `ready` | "Ready" plus five values, each with a Copy button | fill Provider / user / repository / workflow file / allowed action into npm's Trusted Publisher page once |
-| `needs-workflow` | workflow missing | click "Generate the workflow and publish" |
-
-The npm token URL follows **the signed-in GitHub account** (`https://www.npmjs.com/settings/<login>/tokens`); with no GitHub connection it falls back to the generic `https://www.npmjs.com/settings/` instead of guessing a username. Set `npmUser` to pin one.
-
-Why a human step: npm only allows a trusted publisher for a package that **already exists** ([npm docs](https://docs.npmjs.com/trusted-publishers/)), and this machine has no npm. The first publish therefore goes through GitHub Actions with a token; every later version uses OIDC and no secret at all.
-
-## Installing (three ways, none needs npm)
-
-```
-# 1. git (commit-pinned, most reproducible)
-dsh plugin add git+https://github.com/artbnjk/dsh-github-console.git#<commit>
-
-# 2. Release asset (download the .tgz, unpack, then Plugins → Add plugin)
-#    version-free asset: releases/latest/download/dsh-github-console.tgz
-#    versioned asset:    releases/download/v<version>/dsh-github-console-<version>.tgz
-
-# 3. Self-hosted market index: add it under Settings → Plugins → Discover / market sources
-http://127.0.0.1:<DSH port>/github-console/market/index.json
-```
-
-## Icon and screenshots
-
-- Plugin icon: `icon.svg` (DSH accepts SVG for a plugin's own manifest).
-- Raster icons: `assets/icon-512.png`, `icon-180.png`, `icon-96.png` for catalog cards, which only accept GitHub-hosted PNG/JPEG/WebP and reject SVG or third-party image hosts.
-- Panel screenshots (captured from a real install; `screenshots.json` sets their order, 1–8 images). Turn on **Privacy: on** in the panel first: local paths render as `~/…`, local plugin names as `@local/•••`, and the installation id is masked, so a shared screenshot carries no machine detail:
-
-| Status | Publish | Market | Repositories |
-|---|---|---|---|
-| ![Status: App, installation, token expiry and the capability matrix](assets/screenshots/01-status.png) | ![Publish wizard: three-step form plus local discovery](assets/screenshots/02-publish.png) | ![Market: index generation and one-click market source](assets/screenshots/03-market.png) | ![Repositories: file tree, code search and commit history](assets/screenshots/04-repos.png) |
-
-| Inbox | Board | Audit |
-|---|---|---|
-| ![Inbox: notifications, issues and PRs, batch actions](assets/screenshots/05-inbox.png) | ![Board: four state columns with counts](assets/screenshots/06-board.png) | ![Audit: every write recorded, filterable by refused or succeeded](assets/screenshots/07-audit.png) |
-
-## Listing on dshmarket (awesome-dsh-plugin)
-
-That is a **central catalog**: open a pull request against `awesome-dsh-plugin/awesome-dsh-plugin` with `data/plugins/<owner>__<repo>.yml`. One file is the whole submission; the READMEs are generated from `data/plugins/`, never edited by hand. The panel's "Check dshmarket listing rules" runs the rules item by item and prints a ready-to-paste entry.
-
-Difference from a self-hosted index: your own index is **your JSON pinned to a git source**, visible immediately and unmoderated; the dshmarket list is **curated** and appears after a pull request is merged. Both can coexist.
-
-## Self-hosted market index (one click)
-
-Two steps on the Market tab:
-
-1. **Generate / refresh the market index** → writes a format-1 `market/index.json` into the repository (git source plus the current commit, with icon, title, description, keywords and `engines.dsh`) and caches a copy in the credential service.
-2. **Add to the DSH market sources** → calls `pluginMarket.setIndexes` and then **reads it straight back through the market service** as proof: an entry with its default version means Discover can see it.
-
-The address is the plugin's own same-origin route `http://127.0.0.1:<port>/github-console/market/index.json`, with the icon served at `/github-console/icon.svg`, so it installs on this machine even when `raw.githubusercontent.com` or a CDN is unreachable. Share the public repository URL with other people.
-
-The market service caches for ten minutes; after refreshing the index, wait for the cache or restart to see the new version.
 
 ## First connection (three steps)
 
@@ -105,6 +67,9 @@ Installation tokens are cached per installation id (the one-hour lifetime GitHub
 | `github-console/app` | App ID, PEM private key, slug, client_id/secret | the manifest callback |
 | `github-console/install` | the selected installation (with `pinned` / `byOwner`) | panel or tools |
 | `github-console/bridge` | bearer token for the panel API | created and persisted by the plugin |
+| `github-console/oauth-callback` | callback-based App user authorization (access / refresh token) | `action=oauth-start` after the browser callback |
+| `github-console/oauth-device` | device-code App user authorization (access / refresh token) | `action=device-start` + `device-poll` |
+| `github-console/oauth` | the **shared** slot used up to 0.10.2; read-only | migrated lazily on the first slot read, **never deleted automatically** |
 
 - Installation tokens are **never written to disk**: a one-hour in-memory cache, refreshed five minutes early.
 - The panel only ever sees status (configured, account, expiry); it never receives the private key or a token.
@@ -121,8 +86,8 @@ Installation tokens are cached per installation id (the one-hour lifetime GitHub
 | **Personal access token** | paste it in the panel; stored in the credential service, only the last four characters are shown | full user-level capability (notifications, code search, creating personal repositories) | long-lived token; use fine-grained with an expiry |
 | **Environment variable** | set `patEnvName` (default `GITHUB_TOKEN`); nothing is persisted | same as a PAT | you manage the variable |
 
-- The choice is stored under `github-console/active`; switching never drops the other connection's credential. `authMode` can pin `app|oauth|pat|env`.
-- **A remembered choice is a preference, not a lock** (since 0.10.1): the kind used last is tried first, and the others stay as fallbacks; only `authMode` is an explicit pin. **An expired OAuth token whose refresh failed is skipped** instead of being handed to GitHub (which answered every call with an opaque `Bad credentials`); `gh_status.connections.oauth` reports `expired` / `refreshable` / `reason`, and the panel tells you to authorize again.
+- The choice is stored under `github-console/active`; switching never drops the other connection's credential. `authMode` can pin `auto|app|pat|env|oauth-callback|device`.
+- **A remembered choice is a preference, not a lock** (since 0.10.1): the kind used last is tried first, and the others stay as fallbacks; only `authMode` is an explicit pin. **An expired OAuth token whose refresh failed is skipped** instead of being handed to GitHub (which answered every call with an opaque `Bad credentials`); `gh_status.connections` reports `expired` / `refreshable` / `reason` separately for `oauth-callback` and `oauth-device` (the two slots have their own expiry and refresh token), and the panel tells you to authorize again.
 - **Notifications need a PAT or an environment token**: GitHub does not expose `/notifications` to GitHub App tokens (including App user tokens); the API answers `Resource not accessible by integration`.
 - Status → Connection shows the **capability matrix** (code read/write, PRs, issues, Actions, workflows, administration, notifications, code search); dimmed means the active connection cannot do it.
 - **Read-only downgrade**: with `readOnly: true`, **every** write request — panel route or agent tool — is refused at the single exit `gh.call()` and recorded, so no tool can bypass it.
@@ -136,15 +101,48 @@ Merging a pull request, re-running CI, batch actions, dispatching a workflow, cl
 - A refusal is the host's own error — `APPROVAL_REJECTED` (declined) / `APPROVAL_CANCELLED` (withdrawn) / `APPROVAL_UNAVAILABLE` (no channel) — and **no GitHub request is sent**, so no write row appears in the audit either.
 - A host that mounts no approval service **degrades**: the tool still requires `confirm: true` and the audit row records `approval: 'unavailable'` (visible on the status page and in `gh_status`).
 - Non-destructive actions — opening an issue, reopening one, editing labels — never raise a card, so you are not trained to approve without reading.
-- Writes you click in the panel **never raise the card** (there is no agent there, so the approval seam cannot be reached): the audit row records `approval: 'panel-nonce'` and its `detail` gains `via=panel`. That is a channel marker for "the human clicked this", not a server-issued one-shot nonce check (panel writes stay protected by the same-origin route plus the bridge token — see Known deviations).
+- Writes you click in the panel **never raise the card** (there is no agent there, so the approval seam cannot be reached): the audit row records `approval: 'panel-nonce'` and its `detail` gains `via=panel`.
+- **The judgement is no longer a tool-name list**: the table (`docs/decisions/0003`) now holds **23 A rows / 27 C rows / 1 inherited row**, and `gh_status.approval.asksFor` is generated from it — **23 entries** in the format `<tool>[#<action>][:<key>=<value>]` (with `asksForFormat`), listing only entries the gate can judge *and* that are really registered. `reopen` / `label` / `comment` on `gh_batch` no longer raise a card; closing an issue appears as the conditional entry `gh_issues#update:state=closed`.
+- **Proposal queue (panel)**: an A-level action can be queued (`POST /github-console/api/proposals`) and approved by a human. `proposals.ndjson` and the audit trail are two files with opposite failure policies: a failed ledger append **blocks** (`LEDGER_WRITE_FAILED`), a failed audit append is still swallowed. The nonce is stored as sha256 and returned in plaintext exactly once; five wrong nonces void the proposal; neither `GET /api/proposals` nor `gh_approvals#list` ever returns it.
+- **The panel's approval page can only list and reject**: `gh_approvals#approve` and the panel's approve button share one ledger path, and executing an approved proposal needs the plaintext nonce from the create response — it is shown once, never stored, and stripped by `list`, so **no surface can replay it**. That follows directly from the nonce storage rule (0004 §6.3 point 2) rather than being an oversight, so the page says so out loud.
+- **An agent may not approve itself**: `pending → executing` always throws `PROPOSAL_NOT_APPROVED`. That is a security boundary, not a setting.
 
 With an approval policy of `never`, every destructive action is refused; for unattended use, prefer the panel path or turn on `readOnly`.
 
-## Publishing a plugin
+## Discussions and Projects v2: the two new faces in this version
 
-The Publish tab needs two things: the local plugin directory (absolute, or relative to the workspace) and the target `owner/repo` (**the repository must already exist** and be granted to the App).
+### Discussions (`gh_discussions`, seven `action`s)
 
-Steps (all over the GitHub REST API: no local git, and no `npm install` / `prepare` / `postinstall` is ever executed):
+`list` / `detail` / `comment` / `answer` / `close` / **`create`** / **`delete`**. GitHub exposes no REST endpoint for Discussions — **GraphQL is the only way in** — but the exit is still `gh.call()`, so the read-only gate, the capability check and the audit row stay in place. The panel's Discussions tab reads the `list` page.
+
+- **`create` (open a thread, no card)**: `title` and the **category** are required, `body` is optional. The category parameter is `category` — give its **name** (matched case-insensitively against the repository's categories; a name that matches nothing is refused with the usable names listed) or a `DC_…` / `DIC_…` id; `categoryId` is the same parameter under its GraphQL name, and **passing both is an error**. The category is **never defaulted and never guessed** (it decides who sees the thread). An append-only write, so it accepts `idempotencyKey` and a retry opens no second thread.
+- **`delete` (A level)**: takes `number` only. The whole thread and every reply disappear and **GitHub has no restore endpoint**, so it needs `confirm: true` and goes through the approval card; `close` can at least be reopened on the web page, `delete` leaves nothing to reopen.
+- **`close` is A level too**: `reason` is `RESOLVED` / `OUTDATED` / `DUPLICATE` (default `RESOLVED`) and the answer reports `previousState`.
+- Capability boundary: writes use `repoWrite`. The App needs Discussions write permission; **without it you get GitHub's raw GraphQL error, not `NO_CAPABILITY`** — this file deliberately adds no new capability key (a wrong one would refuse every App-connected write).
+
+### Repository-level Projects v2 (`gh_projects`, the twenty-first tool)
+
+Four `action`s: `list` / `add` / `set-field` / `remove`. **Repository-level only** — user-level and organization-level boards are not in this tool (they need another id space), so the shape matches the rest of the surface: `owner` + `name`.
+
+- `project` is the **number in the board URL**, not a `PVT_…` node id; all four actions need it.
+- `list`: one page of items plus their field values, cursor-paginated (send `pageInfo.cursor` back for the next page; it never pages through by itself).
+- `add`: `content { type: 'issue' | 'pull_request', number }`, with the node id resolved inside the tool (a free `contentId` is not accepted); accepts `idempotencyKey`.
+- `set-field`: `field` is a field name or a `PVTF_…` / `PVTSSF_…` id (a name matching several fields is refused, never first-one-wins); `value` is exactly one of `{ text } | { number } | { date } | { singleSelectOptionId } | { iterationId }`; it reads the current value first and returns it as `previous`, so **sending `previous` back undoes the change**.
+- `remove` (A level): deletes the item from the project and returns its field values as `previous` — status / iteration / custom values die with the item and cannot be read back afterwards (the issue or pull request itself stays).
+- Capability boundary: writes **reuse `repoWrite`**; there is no `projectWrite` key. The App needs Projects permission (`organization_projects` / `repository_projects`), or a user token carrying the `project` scope; **without it GitHub answers a GraphQL error (`INVALID`), not `NO_CAPABILITY`**.
+- The panel has **no project tab yet**: Projects v2 is tool-only for now (see Known limitations).
+
+## Publishing a plugin (part of the console)
+
+Publishing is not a separate entry point: it is the **Settings → Publish and market** page plus the `plugin_publish` / `plugin_release` / `plugin_market` tools. Panel and tools drive the same job state machine, so the steps, the audit rows and the failure messages are identical whichever you start from.
+
+### The publish wizard (three steps)
+
+The Publish page needs two things: the local plugin directory (absolute, or relative to the workspace) and the target `owner/repo` (**the repository must already exist** and be granted to the App). The wizard asks three things — the plugin, the account and the repository name (defaults to the `package.json` name); branch, release notes and npm publishing live under Advanced.
+
+### The steps
+
+All over the GitHub REST API: no local git, and no `npm install` / `prepare` / `postinstall` is ever executed.
 
 1. **Checks** — `package.json` (BOM tolerated), `dsh.bundle.patch`, entry files, README/LICENSE/.gitignore, secret patterns, local absolute paths, npm name/version collision, **denied file names** (`.env*`, `.npmrc`, `*.pem/key/p12`, `id_rsa*`, `credentials.json` block the run), **any byte-budget drop blocks the run** (never silent), **branch protection probe**
 2. **Repository** — confirm it is reachable (otherwise a `github.com/new?name=…` link appears)
@@ -161,6 +159,51 @@ Steps (all over the GitHub REST API: no local git, and no `npm install` / `prepa
 A failed probe is reported as `unknown`, never as unlisted — listing usually lags one to two days.
 
 npm and the market indexes are probed through the plugin's own transport, so they obey the same proxy, DNS and CA settings as GitHub requests.
+
+### Publishing to npm (guided, runs in GitHub Actions)
+
+Click **Check state** under Publish → Advanced → npm. The panel tells you which step you are on and gives the button and copyable values for it:
+
+| State | Panel shows | You do |
+|---|---|---|
+| `needs-first-publish` | "First: publish once on npm" plus three steps | create an npm granular token → open the Secrets page → add a secret named `NPM_TOKEN` (copy button in the panel) → click "Generate the workflow and publish" |
+| `ready` | "Ready" plus five values, each with a Copy button | fill Provider / user / repository / workflow file / allowed action into npm's Trusted Publisher page once |
+| `needs-workflow` | workflow missing | click "Generate the workflow and publish" |
+
+The npm token URL follows **the signed-in GitHub account** (`https://www.npmjs.com/settings/<login>/tokens`); with no GitHub connection it falls back to the generic `https://www.npmjs.com/settings/` instead of guessing a username. Set `npmUser` to pin one.
+
+Why a human step: npm only allows a trusted publisher for a package that **already exists** ([npm docs](https://docs.npmjs.com/trusted-publishers/)), and this machine has no npm. The first publish therefore goes through GitHub Actions with a token; every later version uses OIDC and no secret at all.
+
+### Self-hosted market index (one click)
+
+Two steps on the Market tab:
+
+1. **Generate / refresh the market index** → writes a format-1 `market/index.json` into the repository (git source plus the current commit, with icon, title, description, keywords and `engines.dsh`) and caches a copy in the credential service.
+2. **Add to the DSH market sources** → calls `pluginMarket.setIndexes` and then **reads it straight back through the market service** as proof: an entry with its default version means Discover can see it.
+
+The address is the plugin's own same-origin route `http://127.0.0.1:<port>/github-console/market/index.json`, with the icon served at `/github-console/icon.svg`, so it installs on this machine even when `raw.githubusercontent.com` or a CDN is unreachable. Share the public repository URL with other people.
+
+The market service caches for ten minutes; after refreshing the index, wait for the cache or restart to see the new version.
+
+### Listing on dshmarket (awesome-dsh-plugin)
+
+That is a **central catalog**: open a pull request against `awesome-dsh-plugin/awesome-dsh-plugin` with `data/plugins/<owner>__<repo>.yml`. One file is the whole submission; the READMEs are generated from `data/plugins/`, never edited by hand. The panel's "Check dshmarket listing rules" runs the rules item by item and prints a ready-to-paste entry.
+
+Difference from a self-hosted index: your own index is **your JSON pinned to a git source**, visible immediately and unmoderated; the dshmarket list is **curated** and appears after a pull request is merged. Both can coexist.
+
+## Installing (three ways, none needs npm)
+
+```
+# 1. git (commit-pinned, most reproducible)
+dsh plugin add git+https://github.com/artbnjk/dsh-github-console.git#<commit>
+
+# 2. Release asset (download the .tgz, unpack, then Plugins → Add plugin)
+#    version-free asset: releases/latest/download/dsh-github-console.tgz
+#    versioned asset:    releases/download/v<version>/dsh-github-console-<version>.tgz
+
+# 3. Self-hosted market index: add it under Settings → Plugins → Discover / market sources
+http://127.0.0.1:<DSH port>/github-console/market/index.json
+```
 
 ## Configuration (`config` of `cordis.patch.yml`)
 
@@ -185,7 +228,7 @@ npm and the market indexes are probed through the plugin's own transport, so the
 | `npmWorkflow` | `publish.yml` | npm publish workflow file name inside the repository |
 | `npmPollSeconds` | `90` | how long to wait for the dispatched run |
 | `marketIndexPath` | `market/index.json` | market index path committed to the repository |
-| `authMode` | `auto` | `auto|app|oauth|pat|env`: which connection kind is preferred |
+| `authMode` | `auto` | `auto|app|pat|env|oauth-callback|device`: which connection kind is preferred |
 | `patEnvName` | `GITHUB_TOKEN` | environment variable holding a token |
 | `readOnly` | `false` | refuse every write at the single exit and record it |
 | `writeThrottlePerSecond` | `1` | rate for duplicate-sensitive writes (issues, comments, merges, dispatches), capped at 20 |
@@ -208,7 +251,7 @@ This exists for one common situation: after installing a GitHub accelerator (Wat
 
 GitHub has no server-side idempotency key, so this can only be best effort:
 
-- Five create-class tools accept an optional `idempotencyKey`: `gh_issue_create`, `gh_issue_comment`, `gh_pull_create`, `gh_pull_comment`, `gh_workflow_dispatch`. A second call with the same key sends no request and returns the first result marked `deduped: true`.
+- Five create-class actions accept an optional `idempotencyKey`: `gh_issues#create`, `gh_issues#comment`, `gh_pulls#create`, `gh_pulls#comment`, `gh_actions#dispatch`. A second call with the same key sends no request and returns the first result marked `deduped: true`. (`gh_discussions#comment`, `gh_discussions#create`, `gh_gists#create` and `gh_projects#add` accept it too, with the same meaning.)
 - The ledger is local: `$DSH_HOME/storages/dsh-github-console/idempotency.ndjson`, one line per key, 7-day TTL, rotated to `.1` past 2 MB (same policy as the audit trail).
 - Creating an issue or a pull request additionally probes by exact title as a **hint** (GitHub's search index lags; a hit is reported as `foundBy: 'search'`). The ledger is the judge, the search is secondary.
 - **Dedupe across machines or `$DSH_HOME` values is not promised**: another machine means another ledger.
@@ -216,31 +259,40 @@ GitHub has no server-side idempotency key, so this can only be best effort:
 
 ## Tool arguments worth knowing
 
-The 41 tool names and schemas are locked verbatim by `test/fixtures/tools.snapshot.json` (renaming, dropping or reshaping one turns `scripts/check.mjs` red). Only the easy-to-miss arguments are listed here:
+The 21 tool names and schemas are locked verbatim by `test/fixtures/tools.snapshot.json` (renaming, dropping or reshaping one turns `scripts/check.mjs` red). Only the easy-to-miss arguments are listed here:
 
-- `idempotencyKey` (optional): the five create-class tools above.
-- `confirm` (must be `true`): `gh_pull_merge`, `gh_actions_rerun`, `gh_batch`, `gh_workflow_dispatch`, `plugin_publish`, `plugin_npm_publish`, `plugin_release_asset`; `gh_issue_update` only when `state: closed` (reopening needs none). With an approval channel this is the "this is a real run" signal; without one it is the only confirmation left.
+- `idempotencyKey` (optional): `gh_issues#create`, `gh_issues#comment`, `gh_pulls#create`, `gh_pulls#comment`, `gh_actions#dispatch`, `gh_discussions#create`, `gh_discussions#comment`, `gh_gists#create`, `gh_projects#add`.
+- `confirm` (must be `true`): `gh_pulls#merge`, `gh_pulls#review` (when `event` is `APPROVE` / `REQUEST_CHANGES`; `COMMENT` needs none), `gh_actions#rerun`, `gh_actions#dispatch`, `gh_batch`, `gh_releases#create`, `gh_releases#asset`, `gh_files#write`, `gh_issues#update` (**any** update, not only a close), `gh_discussions#answer`, `gh_discussions#delete`, `gh_projects#set-field`, `gh_projects#remove`, `plugin_publish#publish`, `plugin_publish#resume`, `plugin_release#asset`, `plugin_release#npm_publish`. With an approval channel this is the "this is a real run" signal; without one it is the only confirmation left.
+- `category` / `categoryId` (opening a discussion): pass one, never both; the category is required.
+- `project` / `itemId` (Projects v2): `project` is the number in the board URL, `itemId` is the `items[].id` from `list` (the same issue in two projects is two item ids).
 
 ## Tests and consistency
 
 ```bash
-npm test                            # 15 files, 91 cases (node --test, TAP summary)
-node scripts/check.mjs              # tool count, version, line ceilings, import direction, security markers, tool snapshot
-node scripts/check-i18n.mjs         # every t('…') key exists in locale/panel-en.json and nothing is unused
-node scripts/check-release.mjs      # package / PLUGIN_VERSION / CHANGELOG / market index agree
-node scripts/acceptance.mjs         # A01…A13 (FAIL exits 1, SKIP does not)
+npm test                            # 48 files, 454 cases (453 pass / 1 skipped; node --test, TAP summary)
+node scripts/check.mjs              # tool count 21, version, line ceilings, import direction, security markers, tool snapshot
+node scripts/check-i18n.mjs         # every t('…') key exists in locale/panel-en.json and nothing is unused (478/478 today)
+node scripts/check-release.mjs      # package / PLUGIN_VERSION / CHANGELOG / market index agree (0.12.0 today)
+node scripts/gates.mjs              # 22 gates (22/22 today)
+node scripts/acceptance.mjs         # A01…A15 (FAIL exits 1, SKIP does not)
 node scripts/commit-check.mjs       # commit message rules (prints SKIP(no-git) on a machine without git)
 ```
 
-`npm run gate` chains those six (CI's `ci.yml` runs the same set). **Sandbox / Windows note**: `node --test` fails with `spawn EPERM` unless it gets `--experimental-test-isolation=none` and an explicit file list — `npm test` already expands to that, and a manual single-file run needs the same flag.
+`npm run gate` chains those seven (CI's `ci.yml` runs the same set). **Sandbox / Windows note**: `node --test` fails with `spawn EPERM` unless it gets `--experimental-test-isolation=none` and an explicit file list — `npm test` already expands to that, and a manual single-file run needs the same flag.
 
-Module map (`index.js` is assembly only, 167 lines; the behaviour lives in the 20 modules under `lib/`, one job each):
+Module map (`index.js` is assembly only, 233 lines; the behaviour lives in the 61 modules under `lib/`, one job each — the 30 below are the structural ones):
 
 | Module | Job |
 |---|---|
 | `lib/gh.mjs` | the single write gate `call()` (readOnly / capability / audit), GitHub API surface, `gh_status` |
-| `lib/http.mjs` | transport: proxy / DNS / hosts bypass / CA / timeouts / retries / throttle |
-| `lib/tools.mjs` | the 41 tool definitions and their execution |
+| `lib/http.mjs` | transport: proxy / DNS / hosts bypass / CA / timeouts / retries / throttle; `PLUGIN_VERSION` lives here too |
+| `lib/tools.mjs` | the 5 console tools (status / auth / audit / ui / approvals) and the entry point that hands registration to the other tool modules |
+| `lib/tools-repo.mjs` | the 8 repository tools (files / issues / actions / notifications / code_search / releases / commits / batch) |
+| `lib/tools-git.mjs` | `gh_repos`: the repository record and the ref actions |
+| `lib/tools-pulls.mjs` | `gh_pulls`, merge gate included |
+| `lib/tools-social.mjs` | the `gh_discussions` and `gh_gists` definitions |
+| `lib/tools-projects.mjs` | the `gh_projects` definition and its four opening paragraphs |
+| `lib/tools-plugin.mjs` | the 3 publishing tools (publish / release / market) |
 | `lib/panel.mjs` | same-origin `/github-console` routes, bridge token, panel API |
 | `lib/publish.mjs` | preflight, batched Git Data push, PR fallback, release, branch resolution |
 | `lib/jobs.mjs` | the publish job state machine (preflight → repo → push → topics → release → market) |
@@ -248,7 +300,11 @@ Module map (`index.js` is assembly only, 167 lines; the behaviour lives in the 2
 | `lib/chunk.mjs` | batch partition (≤250 files / ≤6 MiB, aggregated by directory) |
 | `lib/assets.mjs` | tarball writer and Release asset uploads |
 | `lib/install.mjs` | installation resolution (repository → account → pin) and the per-id token cache |
-| `lib/approval.mjs` | the destructive set, the `tools/pre-execute` gate and the `approval` audit marker |
+| `lib/approval.mjs` | the `tools/pre-execute` gate and the `approval` audit marker (the judgement lives in `lib/destructive.mjs`) |
+| `lib/destructive.mjs` | the judgement table itself: 23 A / 27 C / 1 inherited, rows as data, one loop building the intents |
+| `lib/discussions.mjs` | the discussion GraphQL documents and shaping (list / detail / comment / answer / close / create / delete) |
+| `lib/gists.mjs` | the five gist REST endpoints and the `PAT_REQUIRED` gap |
+| `lib/projects.mjs` | repository-level Projects v2 GraphQL operations and the field-value projection |
 | `lib/idempotency.mjs` | the idempotency ledger and the two write buckets |
 | `lib/compat.mjs` | host version judge and the startup capability probe |
 | `lib/hosts.mjs` | hosts file parsing (the evidence a bypass needs) |
@@ -259,10 +315,12 @@ Module map (`index.js` is assembly only, 167 lines; the behaviour lives in the 2
 | `lib/market.mjs` | market index generation, listing rules, probes and the local copy |
 | `lib/npm.mjs` | npm publish state machine and the workflow YAML |
 
-`test/pure.test.mjs`, `test/collect.test.mjs` and `test/chunk.test.mjs` cover the pure rules; `test/flows/*` drive oauth / manifest / push / protected / retry through a fake transport and a fake ctx; `test/approval.test.mjs`, `test/idempotency.test.mjs` and `test/installation.test.mjs` cover approval, idempotency and multi-installation resolution.
+`test/pure.test.mjs`, `test/collect.test.mjs` and `test/chunk.test.mjs` cover the pure rules; `test/flows/*` drive oauth / manifest / push / protected / retry through a fake transport and a fake ctx; `test/approval.test.mjs`, `test/idempotency.test.mjs` and `test/installation.test.mjs` cover approval, idempotency and multi-installation resolution, and `test/projects.test.mjs` / `test/discussions-gists.test.mjs` cover the two faces this version adds.
 
 ## Known limitations
 
+- **The undo window is five minutes and covers 2 proposals**: a `done` proposal in the panel's approval queue can be undone if and only if its row in `docs/decisions/0003` §2 says "yes / partial" **and** the undo itself is not an A-level action. By that rule only `gh_issues#update:state=closed` (**partial**: `state_reason` is not restored) and `gh_batch:op=close` (lossless) qualify. The window starts at the `done` event's **`finishedAt`**, not at creation or approval; an unreadable `finishedAt` **closes** the undo path (fail-closed) instead of degrading to "from now". Undo is panel-only; the agent has no entry. An undo grant expires after 60 seconds. Five failed undo nonces close that proposal's undo path only — they never turn a `done` proposal into `voided`. If the `undone` event line is lost, the panel says "undo result unknown, needs a human" and **never resends** — the remote may already have undone it.
+- **Switching the current repository checks the workspace, but only when a local git repository can be located**: the plugin **reads `.git/` files directly** (it never runs git, and never spawns a git binary) and looks for five things — (1) uncommitted changes in the worktree, including untracked files; (2) commits the local branch has that `refs/remotes/origin/<branch>` does not (`ahead > 0`); (3) a detached HEAD; (4) an interrupted rebase / merge / cherry-pick / revert / bisect; (5) an `index.lock`. Any hit raises `WORKSPACE_DIRTY` with the criterion numbers and the switch is not written. A `.git/` that cannot be parsed (pack decode failure, unsupported index version, missing object) raises `WORKSPACE_UNREADABLE` — it is **never** treated as clean. When no repository root can be located, nothing is checked and the answer says `checked: false` with a reason (`no-root` / `no-git`); **the UI must say so**, because "not checked" and "checked and clean" are different promises. Known edges: a `bare` repository, or a directory with no worktree, is not checked (there is nothing to lose there); `skip-worktree` entries (files a sparse checkout left off disk) are not treated as deletions, while `intent-to-add` still counts as a real change; criterion (2) falls back to "differing sha means dirty" when the commit graph is unreachable (shallow clone, missing objects, more than 2000 commits on one side), so **"committed but not pushed" may be reported dirty**; a branch that is only behind is not. Only the root and per-directory `.gitignore` plus `.git/info/exclude` are read — **not the global excludesFile**, and `.gitignore` character classes (`[abc]`) are unsupported. Submodule directories are not counted as untracked. **A change that only alters line endings (LF/CRLF) counts as clean** (git with `autocrlf=false` would report it). `.gitattributes` is not read. Binding also **does not check whether the repository is reachable**: that needs a GitHub request, which would turn "set the current repository" into an implicit outbound call; the first real call discovers it.
 - **Creating personal repositories is outside the API**: a GitHub App installation token cannot call `POST /user/repos`. Create the repository first, or create it empty and let the plugin push.
 - **No npm on this machine**: npm publishing runs in GitHub Actions with a trusted publisher (OIDC); nothing invokes npm locally and no npm token is stored here.
 - Third-party market pull requests are not opened automatically: your awesome-dsh-plugin entry still needs one pull request from you (the panel generates the fields).
@@ -272,24 +330,41 @@ Module map (`index.js` is assembly only, 167 lines; the behaviour lives in the 2
 - The post-push executable-bit verification reads GitHub's result; local `chmod` semantics are limited on Windows, so the executable-bit unit test only really runs on Linux CI.
 - **GHES is untested**: pointing `baseUrl` at GHES follows the documented REST paths, but no real GHES instance was exercised.
 - **Branch names containing `/` are untested**: the `%2F` encoding for a branch such as `feature/x` in API paths was never exercised; a publish branch without a slash is the safe choice.
+- **`gh_notifications#mark_read` marks one thread per call**: GitHub returns no per-item result for that endpoint, so a batch would leave a partially-succeeded state nobody can see. It therefore takes a single `threadId` (or `all: true` for everything). That is a capability narrowed by 0002, not a regression.
 - **Cross-machine idempotency is not promised**: the ledger is local.
+- **Only 2 of the 23 A-level actions can be undone inside the tool**: `gh_issues#update:state=closed` (reopen with `state=open`, but `state_reason` is not restored) and `gh_batch:op=close` (`op=reopen` reopens the targets that **actually closed**, and it is the only fully lossless undo). `gh_files#write` can be restored by hand, but it is **C-level**, never becomes a proposal and is **not covered by the undo window** — nor is it one of the 23 A-level actions. **Deleting a repository, deleting a label, deleting a milestone, `update-branch` and `revert` all lack an in-tool undo path**: a deleted repository cannot be restored; deleting a label strips it from **every issue that carried it** (the DELETE answers 204 with no affected list, so the tool reads one page first); deleting a milestone removes it from every issue and its number is never reused; `update-branch` is a real merge write whose undo needs the ref moved back to the old sha, which this plugin cannot do; `revert` writes a new commit, and reverting that is an undo of the undo. **Deleting or overwriting an Actions secret (`gh_repos#secret-delete`, or `gh_repos#secret-set` with `overwrite: true`) belongs here too** — GitHub never returns a secret's value by design, so after either one **nobody can recover the old value**; being able to write a new one is not the same as being able to restore the old one. Only the copy you kept can bring it back. Merging, re-running, dispatching, creating a release, uploading an asset, publishing a plugin or to npm cannot be undone here either. Closing a discussion (`gh_discussions#close`) and deleting a gist (`gh_gists#delete`) have no in-tool undo as well: the first can be reopened on GitHub, the second cannot be restored at all. **Deleting a discussion (`gh_discussions#delete`) and removing a project item (`gh_projects#remove`) have none either**: the first leaves nothing to reopen, the second loses the item's field values (status / iteration / custom) while the issue or pull request itself stays.
+- **A file write onto a protected branch is refused in the tool body**: the gate only sees `exec.arguments`, so this condition never enters `asksFor`; the tool asks GitHub itself and throws `BRANCH_PROTECTED`. An unreadable protection setting (`protected: null`) does not block.
+- **Projects v2 is tool-only and the panel has no project tab**: the Discussions tab only reads the list, so opening or deleting a thread, adding an item, changing a field and removing an item all live in the tool surface (`gh_projects` / `gh_discussions`). The panel not doing admin-style bulk work is deliberate: those actions need `confirm` and a card, and there is no agent in the panel.
+- **An App installation token needs the matching permission to write discussions or projects, and a missing permission reports GitHub's own error**: both faces reuse existing capability keys (`repoWrite`), so an App without Discussions write permission or without Projects permission gets a GraphQL error (`INVALID`), **not `NO_CAPABILITY`**. The fix is to grant the permission and re-authorize the App, or to use a user token carrying the `project` scope.
+- **The proposal queue needs the panel**: without a host webServer there is no panel and no queue (`PANEL_UNAVAILABLE`), so A-level actions fall back to the host approval card and then to `confirm: true`.
+- **Proposals are not deduped across processes**: the same honest boundary as the idempotency ledger — two processes may each queue the same intent.
+- **The device-code slot has no clear action**: of the 11 `gh_auth` actions only `oauth-clear` exists, and it clears the **callback slot only** (`deviceKept` in the result tells you the device-code authorization is still there). To drop the device slot, run `device-start` + `device-poll` again to overwrite it, or delete `github-console/oauth-device` in the credential service by hand.
+- **Old credentials are never cleaned up automatically**: a record written to `github-console/oauth` before the split is read-only and is not deleted during migration (it is what makes a rollback possible). Remove it explicitly in the credential service.
 - **Throttling slows a large publish**: duplicate-sensitive writes are deliberately 1/s, Git Data writes follow `gitWritePerSecond` (5/s by default) and batches pause at least a second. Raise the two rates (capped at 20) if that hurts, but do not remove the pacing.
+- **Tool results are capped at 24 KB** (`lib/budget.mjs`): arrays lose their tail and long strings are cut, and the answer carries `truncated` (`limitBytes` / `bytes` / `originalBytes` / `dropped[{path,kept,had}]`). `total` is always `null` — `had` is the page that arrived, not the server total, so the panel says "total unknown" instead of inventing a number. Page through or lower `limit` for the whole set. Values JSON cannot express (a cycle, a BigInt) are returned as they are.
+- **Audit rows are replayable, but the command holds no token and no body**: `replay.command` carries `$GITHUB_TOKEN` as a placeholder; a write reads `-d @body.json` and reports `bodyRequired: true`, because the trail deliberately never records request bodies (ciphertext and comment text live there). One command per row; supply the body yourself.
+- **Conditional reads cover `GET` only**: `If-None-Match` with a 304 reusing the previous answer (cache bounded at 120 entries, keyed by method + URL). **Writes never take the conditional path** — a cached answer cannot stand in for a state decision. `gh_status.stats` reports `notModified` (304 hits) and `cached` (endpoints holding a validator).
+- **The health strip can say "unknown", which is not "fine"**: when the quota cannot be read (no connection, `/rate_limit` failed) the item is `unknown`, not green. The strip spends no quota of its own — it reads data `gh_status` already fetched plus one local `stat`.
+- **Keyboard shortcuts stay out of text fields**: `?` `:` `/` `j` `k` `Enter` are ignored inside `input` / `textarea` / `select`, so typing is never swallowed. `j`/`k` act on the inbox pull request list.
 
 ## Known deviations (recorded honestly)
 
-- **Three line ceilings sit above the plan's table**: `lib/gh.mjs` 1680 (raised by 40 for D-14/D-15 in 0.10.1, recorded), `lib/tools.mjs` 1170, `lib/idempotency.mjs` 370. Those numbers are the measured size after a verbatim move plus a margin, not new targets; the ceilings live only in `LINE_LIMITS` of `scripts/check.mjs`, and raising one requires a stated reason. **Follow-up**: `createGithub()` is still a single ~1.6k-line closure; split the OAuth cluster first (token / refresh / status / device flow → `lib/oauth.mjs`), then by request family.
+- **Three line ceilings sit above the plan's table**: `lib/gh.mjs` 1680 (raised by 40 for D-14/D-15 in 0.10.1, recorded), `lib/idempotency.mjs` 370, `lib/destructive.mjs` 550 (measured 476/550 after D6; the ceiling itself did not move). Those numbers are the measured size after a verbatim move plus a margin, not new targets; the ceilings live only in `LINE_LIMITS` of `scripts/check.mjs`, and raising one requires a stated reason. **`lib/discussions.mjs` is this version's fourth**: 340 → 380 (measured 378), because of the two new constant documents and the category lookup `create` needs — recorded beside its ceiling. **`lib/tools.mjs` is the counter-example**: after 41→18 the text got *longer* (every description rewritten, every `action` branch spelled out), so instead of raising the ceiling the surface was split by responsibility into `lib/tools.mjs`(350) / `lib/tools-repo.mjs`(500) / `lib/tools-plugin.mjs`(340), all three registering through one shared `register`, which is why the approval wrapper and the registration order cannot diverge between them.
 - **D-09 lands as configuration plus a check script only**: there is no git on this machine, so `changeset version` is not run; the four copies of the version are kept in step by `scripts/check-release.mjs` and a manual step.
 - **D-10's local gate spins safely**: `SKIP(no-git)` is not a pass; the real gate is CI (`commitlint` / `scripts/commit-check.mjs`).
-- **Panel write paths have no one-shot nonce**: `approval: 'panel-nonce'` is a channel marker today (`usingApproval('panel-nonce')` plus `via=panel` in the detail), not a server-issued, single-use nonce check; panel writes remain protected by the same-origin route and the bridge token (constant-time comparison). The check the plan asked for in §4.12 item 6 is still a follow-up.
+- **Ordinary panel writes still have no one-shot nonce**: for `/api/*` writes `approval: 'panel-nonce'` is still a channel marker (`usingApproval('panel-nonce')` plus `via=panel`), protected by the same-origin route and the bridge token (constant-time comparison). The **proposal approval path is now real**: one nonce per proposal, sha256 on the server, single use, `safeEqual`, voided after five failures. `app.ui.nonce` (tab switching) is unrelated to both.
+- **Nothing executes an approved proposal yet**: `proposals.execute()` (`approved → executing → done/failed`) exists and is tested, but the `gh_approvals` tool that calls it belongs to the tool-surface batch; today a panel approval only moves the proposal to `approved`.
+- **A deduped proposal gets no nonce**: re-issuing one would let a stale page approve a proposal you are no longer looking at. Reject it and create a new one instead.
 
 ## Security
 
 - The private key, installation tokens and the bridge token stay on the Host side. The panel talks to the same-origin `/github-console/api/*` with `Authorization: Bearer`; without the token the answer is 401, and the token comparison is constant time (sha256 digest first, then `timingSafeEqual`).
+- **The bridge token has two transports** (fixed in 0.11.0): the default is an HttpOnly + `SameSite=Strict` cookie the page script cannot read, but inside the real host the panel may run on an opaque-origin surface where the cookie is dropped outright (symptom: `bridge.token ok=true` followed by `cookie=absent` on every `/api/*`, a whole page of 401s). A `GET /github-console/bridge/token` behind the **same host fence** is the fallback, used by the client only after the cookie path fails, and the token lives in memory only (no `localStorage`, no DOM, no page global). Both paths write an audit row (`bridge.token` / `bridge.token-bearer`); a refusal records `bridge.reject` with presence and length only, never the value. See `docs/decisions/0008` §7.
 - **HTTP routes go through the host's trust fence** (since 0.10.1): every `/github-console/*` request except the market index asks `ctx.connection.requestRejection()` first — the host's Host/Origin allow-list defeats DNS rebinding and cross-site calls, an unauthenticated caller gets 401, and a rejection answers 403/401 without entering any business branch. `gh_status.bridge.admission` reports whether the fence is active (a host that mounts no `connection` service degrades to the bridge-token check and says so).
 - **The market index is anonymous on purpose**: `/github-console/market/index.json` skips the fence because the host-side market reader fetches it without a browser session, and the document is the same JSON the repository publishes — no secret.
 - The callback and setup routes are registered on the local web server only; no extra port is opened.
 - No error message contains credential material.
-- **One write gate**: `readOnly`, the capability check and the approval marker all sit on `gh.call()`, shared by tools and panel routes, so neither can bypass them; every write request, accepted or refused, is audited.
+- **One write gate**: `readOnly`, the capability check and the approval marker all sit on `gh.call()`, shared by tools and panel routes, so neither can bypass them; every write request, accepted or refused, is audited. **The two GraphQL faces this version adds (discussions, Projects v2) leave through the same exit** — there is no second outbound path.
 - **Audit rotation**: `audit.ndjson` is renamed to `audit.ndjson.1` past 2 MB (one previous file kept), so long-running use cannot fill the disk.
 - **Rate-limit visibility**: the Status tab shows the remaining core / search / graphql quota and its reset time (read at most once a minute).
 

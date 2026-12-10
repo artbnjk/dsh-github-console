@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "GitHub 控制台",
-    "description": "用你自己的 GitHub App 登录，然后在左侧栏一个面板里浏览仓库、读取与提交文件、查看 Issue / PR / Actions，并把本地 DSH 插件发布到 GitHub；同时提供 41 个 gh_* 与 plugin_* 工具让 Agent 做同样的事。打开面板会先扫描工作区列出可发布的插件并做离线体检，这一步不需要登录；发布时只问目录、账号、仓库名三件事。注册走 GitHub manifest flow，私钥只写入 DSH 凭据服务，安装令牌只在内存里、1 小时过期。发布把一个已存在的插件目录经 Git Data API 提交进一个已存在的仓库（不需要 git 命令，也不执行任何包脚本），合并 dsh-plugin topic，创建 v<版本> Release，并探测 npm、仓库 topic、Release tag 与配置里的市场索引 URL；探测失败记作「未知」，不会误判为未收录。限制：仓库必须先存在并授权给 App（面板给一键建仓链接；安装令牌无法直接新建个人仓库），npm publish 与市场提交仍需手动，不接收 webhook，面板提交文件直接写入默认分支、不自动开 PR。"
+    "description": "GitHub 控制台：左侧栏一个面板——总览 / 仓库 / 收件箱 / 动态 / 设置，设置下四页（连接方式 / 审批队列 / 发布与市场 / 审计），仓库页五个子页签（文件 / 分支与标签 / Issue·PR 看板 / 讨论 / 本地改动）——用你自己的私有 GitHub App 登录，浏览仓库、读取与提交文件、跟 Issue / PR / Actions、看讨论与本地改动，并把本地 DSH 插件发布到 GitHub；同一批能力也给 Agent 21 个 gh_* 与 plugin_* 工具（读写按 action 合并在一个工具里，例如 gh_pulls#merge 要审批而 gh_pulls#list 是读）。讨论只有 GraphQL 一条路，能列表 / 详情 / 评论 / 标答案 / 关闭 / 开贴 / 删帖；Gist 必须用个人令牌；Projects v2 是仓库级的，能列条目 / 加条目 / 改字段 / 移除条目（移除会丢掉条目上的字段值，要审批）。打开面板会先扫描工作区列出可发布的插件并做离线体检，这一步不需要登录；发布时只问目录、账号、仓库名三件事。注册走 GitHub manifest flow，私钥只写入 DSH 凭据服务，安装令牌只在内存里、1 小时过期。发布把一个已存在的插件目录经 Git Data API 提交进一个已存在的仓库（不需要 git 命令，也不执行任何包脚本），合并 dsh-plugin topic，创建 v<版本> Release，并探测 npm、仓库 topic、Release tag 与配置里的市场索引 URL；探测失败记作「未知」，不会误判为未收录。限制：仓库必须先存在并授权给 App（面板给一键建仓链接；安装令牌无法直接新建个人仓库），npm publish 与市场提交仍需手动，不接收 webhook，面板提交文件直接写入默认分支、不自动开 PR；面板暂无项目页签，Projects v2 只在工具面；App 安装令牌写讨论 / 项目需要对应权限，缺权限时报的是 GitHub 原始错误。"
   }
 }

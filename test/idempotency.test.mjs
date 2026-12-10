@@ -247,14 +247,29 @@ test('the throttle is write-only, sits at the one exit, and the fake mirrors it'
   // GET must stay out of it: a throttled read makes the panel feel broken.
   assert.ok(!/throttles\.take\([^)]*\)[\s\S]{0,40}GET/.test(http))
 
-  // The five create-class tools expose the key as an optional parameter; the
-  // fixture is captured from the running module, so this is the tool surface.
+  // The create-class actions expose the key as an optional parameter; the fixture
+  // is captured from the running module, so this is the tool surface. After 0002
+  // the action decides, so each row is a tool × action pair and the action must
+  // really be in the enum the agent is shown.
   const tools = JSON.parse(fs.readFileSync(SNAPSHOT, 'utf8').replace(/^\uFEFF/, '')).tools
-  for (const name of ['gh_issue_create', 'gh_issue_comment', 'gh_pull_create', 'gh_pull_comment', 'gh_workflow_dispatch']) {
+  for (const [name, action] of [
+    ['gh_issues', 'create'],
+    ['gh_issues', 'comment'],
+    ['gh_pulls', 'create'],
+    ['gh_pulls', 'comment'],
+    ['gh_actions', 'dispatch'],
+  ]) {
     const tool = tools.find((item) => item.name === name)
     assert.ok(tool, `${name} is not registered`)
-    assert.ok(tool.parameters.properties.idempotencyKey, `${name} has no idempotencyKey parameter`)
-    assert.ok(!tool.parameters.required.includes('idempotencyKey'), `${name} made idempotencyKey mandatory`)
+    assert.ok(tool.parameters.properties.action.enum.includes(action), `${name} has no action=${action}`)
+    assert.ok(tool.parameters.properties.idempotencyKey, `${name}#${action} has no idempotencyKey parameter`)
+    assert.ok(!tool.parameters.required.includes('idempotencyKey'), `${name}#${action} made idempotencyKey mandatory`)
+  }
+  // The three tools that carry no create at all must not have grown the key.
+  for (const name of ['gh_repos', 'gh_commits', 'gh_notifications']) {
+    const tool = tools.find((item) => item.name === name)
+    assert.ok(tool, `${name} is not registered`)
+    assert.ok(!tool.parameters.properties.idempotencyKey, `${name} grew an idempotencyKey it never uses`)
   }
   // A stable key is what makes the ledger usable from another process.
   assert.equal(dedupeKey('issue.create', ['me/plugin', 'Same title']), dedupeKey('issue.create', ['me/plugin', 'Same title']))

@@ -5,6 +5,180 @@ Format: one entry per released version, produced by changesets
 not run locally; `scripts/check-release.mjs` is what keeps the four copies of the
 version string in step until it is.
 
+## 0.12.0
+
+一版把工作树里积压的两轮收口一次交付的版本。
+
+**先说清一件事：`0.11.0` 从未发布。** 「控制台化收口」那一批（命令面板、健康条、输出预算、审计重放、
+条件读、键盘流、顶栏账号切换、隐私模式、面板 401 兜底）与讨论 / Gist 那一批只存在于工作树里——
+npm 上的 `latest` 与 GitHub Release 都还停在 `0.10.2`。0.12.0 把这两批连同本轮新增的
+**Projects v2** 与**讨论的开贴 / 删帖**一起发出，所以下面写的是整包内容，不是一天的 diff。
+
+### 并入的 0.11.0 内容（那一版未发布，条目在下方原样保留）
+
+- **命令面板**（F-01）：`Ctrl/⌘ + K` 打开。条目由工具定义**生成**——每个工具一条、每个 `action` 一条，
+  所以工具面一变它就跟着变，不会悄悄提供一个工具执行不了的命令（`lib/commands.mjs`）。
+  面板不是 agent：点一条只会打开显示该工具数据的页面，并打印它会发出的那个调用。
+- **健康条**（V-01，`lib/health.mjs`）：面板顶部常驻配额 / 令牌续签 / 审计体积 / 宿主兼容四项，
+  数据来自 `gh.status()` 已有字段加一次本地 `stat`，**不额外花配额**。级别只有 `ok / warn / bad / unknown`
+  四词，取最差项；`unknown` 不等于 `ok`。
+- **输出预算**（F-15，`lib/budget.mjs`）：工具结果上限 24 KB，超出时数组砍尾、长字符串砍尾，
+  并附 `truncated`（`limitBytes / bytes / originalBytes / dropped`）。`total` 恒为 `null`——
+  `had` 是这一页的条数，不是服务端总数。0.11.0 台账里记的实测（`gh_audit{limit:500}` 从 272,731 字节
+  收到 24,130 字节）本批**没有重跑**，这里只作记录。
+- **审计重放**（F-13，`lib/replay.mjs`）：每行多一个等价 `curl` 命令，令牌用 `$GITHUB_TOKEN` 占位；
+  写请求是 `-d @body.json` + `bodyRequired: true`，因为审计按设计不记录请求体。
+- **条件读**（F-14）：读请求带 `If-None-Match`，304 复用上次答案（上限 120 条）；**写请求一律不走条件请求**。
+  `gh_status.stats` 报 `requests / notModified / rateLimited / cached`。
+- **键盘流**（F-16）：`?` 快捷键表、`:` 命令、`/` 搜索共用 F-01 的命令注册表；`j` / `k` 走收件箱 PR 列表，
+  `Enter` 打开光标条目，`Esc` 关闭。`input / textarea / select` 里这些键一律放过。
+- **顶栏账号切换**（F-10）：安装不止一个时顶栏直接给 `<select>`；只有一个安装时不显示，因为那不是选择。
+- **隐私模式**：面板顶部「隐私：开 / 关」。开启后本机绝对路径显示成 `~/…`、本地插件名显示成 `@local/•••`、
+  installation id 打码。截图前先开（`client.js` 的 `maskPath` / `maskName`，用法见 `docs/SELF-TEST.md` §10）。
+- **面板 401 兜底**（N-01 补正）：cookie 被宿主表面的不透明源丢弃时，客户端按
+  「cookie → 重取 cookie → 围栏 bearer → 清掉重取一次」四级取令牌，令牌只存在内存里。
+  两条通道都留审计行（`bridge.token` / `bridge.token-bearer`），被拒记 `bridge.reject` 且只记存在性与长度。
+
+### 本轮的四个代码改动
+
+1. **`gh_projects`：第 21 个工具**（`lib/projects.mjs`、`lib/tools-projects.mjs`）——仓库级 Projects v2，
+   四个 `action`：`list` / `add` / `set-field` / `remove`。`project` 是看板 URL 里的数字（不是 `PVT_…` id）；
+   `add` 收 `content { type, number }` 并支持 `idempotencyKey`；`set-field` 的 `value` 是
+   `{ text } | { number } | { date } | { singleSelectOptionId } | { iterationId }` 五选一，回 `previous`；
+   `remove` 是 **A 级**——条目上的字段值随条目一起消失，issue / PR 本体还在。
+   能力键**复用 `repoWrite`**，不新增 `projectWrite`：App 没授 Projects 权限时表现为 GitHub 的 GraphQL 错误
+   （`INVALID`），不是 `NO_CAPABILITY`。
+2. **讨论的开贴与删帖**：`gh_discussions` 的 `action` 从 5 个变 **7 个**（+`create`、+`delete`）。
+   `create` 要 `title` 与**分类**，分类给名字（大小写不敏感匹配）或 `DC_…` / `DIC_…` id；
+   `categoryId` 是同一个参数的 GraphQL 拼法，两个同给即拒，**分类必填、不猜第一个**。`body` 可省略。
+   `create` 免审（追加式写，可带 `idempotencyKey`）；`delete` 只收 `number`，是 **A 级**——
+   整条讨论连同全部回复一起消失，GitHub 没有恢复端点。
+3. **D6：判定表的 A 行数据化**（`lib/destructive.mjs` **549 → 476** 行，上限仍是 550）。
+   以前每个 A 行带一个 `intent` 闭包，现在行的措辞是数据（`says: { reason, display }` 模板，
+   值由 `values()` 推出来），一个循环生成闭包——所以新增一行只花它自己那句文案。
+   这一改是 Projects / 删讨论那 4 行的前置条件：不先做 D6，那批行加不进 550。
+4. **行数上限 340 → 380**（`lib/discussions.mjs`，实测 **378**）：`0002` §8.4 当时预告
+   「+2 个常量文档会把 314 顶到 340 附近」，兑现了，还多出 `create` 要的那次分类查询；
+   按「先登记再抬」的纪律在 `scripts/check.mjs` 登记后抬到 380。
+
+### 门禁修复
+
+`scripts/check.mjs` 的 README 工具数断言此前是子串匹配（`readme.includes('N 个')`），
+它同时命中了正文里那句「21 个 A 级动作里只有 2 个能在工具内撤销」——于是 README 写着 20 个工具、
+代码注册 21 个，门禁照样是绿的。现在只认**工具清单那一句**（中文 `Agent 工具（**N 个**`、
+英文 `Agent tools (**N**`），失败信息会点名文件、数字与代码里的真实注册数。
+
+### 判定表与 `asksFor`（数字以代码为准）
+
+- A 行 **23** 条 / C 行 **27** 条 / 继承型 **1** 条（`gh_approvals#approve`）。
+- `gh_status.approval.asksFor` **23** 条，顺序就是 `docs/decisions/0003` §3.2 的字面值
+  （`test/approval.test.mjs` 逐条断言）。本批新增的两条：`gh_discussions#delete`、`gh_projects#remove`。
+
+### 本轮回读（跑过的才算）
+
+| 命令 | 结果 |
+|---|---|
+| `node scripts/check-release.mjs` | `versions consistent: 0.12.0`（package / `PLUGIN_VERSION` / CHANGELOG / market 索引四处一致） |
+| `node scripts/check.mjs` | `tools registered: 21`、工具快照一致、行数上限全绿、lib 依赖图无环 |
+| `node scripts/check-i18n.mjs` | `478/478`（键与词典双向一致） |
+| `node scripts/gates.mjs` | `22/22 gates passed` |
+| `node scripts/acceptance.mjs` | A01–A15 全 PASS（A02 `tests=454 fail=0 skipped=1 files=48`、A03 `tools=21/21`、A10 `SKIP(no-git)`） |
+
+### 已知限制（本轮新增/重申）
+
+- **Projects v2 只有工具面**：面板没有项目页签，「讨论」页签也只读列表；开贴 / 删帖、加条目 / 改字段 /
+  移条目都只在工具面。
+- **App 安装令牌写 discussions / projects 要对应权限**：缺权限时报的是 GitHub 的原始 GraphQL 错误，
+  不是本插件的 `NO_CAPABILITY`——因为这两个面复用了已有能力键（`repoWrite` 等）。
+- **GitHub 侧仍有多处未核实**：`createDiscussion` / `deleteDiscussion` 的返回形状、`ProjectV2Item` 的字段值
+  联合类型、`updateProjectV2ItemFieldValue` 各类型的 `value` 形状、`deleteProjectV2Item` 的边界等，
+  仍按 `0002` §8.8 / §8.10.6 标注为「未核实」。本轮只在**本机**跑了工具注册、单元测试与门禁，
+  没有对真实仓库跑过这些 mutation。
+
+## 0.11.0
+
+> 未发布（内容已并入 0.12.0）
+
+第 3 轮「控制台化收口」：**V 组收尾 3 条 + F-P2 4 条**，并第一次在真实 DSH 宿主里加载、刷新、
+被真实请求过（前两轮只有静态门禁证据）。无新配置项，工具数仍为 18。
+
+### 台账（开工基线回读）
+
+- 前两轮成果（`e453481`）原样接过来：49 lib 模块 · 382 例测试 · 22/22 gates · A01–A15 · 18 工具。
+- 修正交接文档 v2.0 的三处**反向偏差**（文档写「未做」但代码里已有）：G-06 撤销窗口、
+  N-01 HttpOnly cookie、V-03/V-05/V-07。
+- 测试里 `/tmp` 硬编码改为 `os.tmpdir()`：Windows 上原本有 2 个测试文件跑不起来（交接文档第 12 条坑的根治）。
+
+### V-01 健康条（`lib/health.mjs` 新增）
+
+面板顶部常驻一条四项：配额、令牌续签、审计体积、宿主兼容。数据来自 `gh.status()` 已有字段
+加一次 `audit.ndjson` 的 `stat`，**不额外调 GitHub**。级别只用四个词
+（`ok / warn / bad / unknown`），取最差项，所以一项红不会被三项绿平均掉。
+`unknown` 不等于 `ok`：没探到和探到是好的，是两种承诺。
+
+- 阈值：配额低于 10% 警告、0 为 bad；App 安装令牌剩余不足 10 分钟警告；
+  审计超过 2 MB 上限的 75% 警告（超限只是下一次写入轮转，不是故障）；宿主版本不支持为 bad、
+  缺服务为 warn。
+- 每条带「去处理」跳转，点配额/令牌去「设置 → 连接方式」，点审计去「设置 → 审计」。
+
+### V-10 首次引导 + F-10 顶栏账号切换
+
+- 第一次进「设置」显示一张一次性说明卡（不再是主页面：发布已降级为设置里的一页），
+  「知道了」写 `localStorage` 后不再出现；存储被禁只会让卡片再来一次，不会让面板挂掉。
+- installation 不只有一个时，顶栏直接给 `<select>` 切换（原来藏在总览页）。只有一个安装时不显示，
+  因为那不是选择。
+
+### F-15 输出预算（`lib/budget.mjs` 新增）
+
+每个工具结果上限 **24 KB**：超出时按「最大的那个槽先缩」二分截断（数组砍尾、长字符串砍尾），
+并在结果里加 `truncated`（`limitBytes / bytes / originalBytes / total / dropped[{path,kind,kept,had}]`）。
+`total` 恒为 `null`——`had` 是这一页拿到的条数，不是服务端总数，不编数字。
+JSON 不可表达的值（循环引用、BigInt）原样返回，不为了字节数毁掉答案。
+
+真机实测：`gh_audit { limit: 500 }` 原始 272,731 字节 → 24,130 字节，保留 45/500 条并带说明。
+
+### F-13 审计可重放（`lib/replay.mjs` 新增）
+
+审计行新增 `requestId`（GitHub 的 `x-github-request-id`）与 `ms`；面板与 `gh_audit` 每行多一个
+`replay`：等价 `curl` 命令（`$GITHUB_TOKEN` 占位，**永不写入真实令牌**）。
+写请求的命令用 `-d @body.json`，因为审计按设计不记录请求体（可能含密文或评论正文），
+`bodyRequired: true` 明确告知，而不是假装命令完整。
+
+### F-14 ETag 与请求统计
+
+读请求带 `If-None-Match`，304 直接返回上次的答案（缓存按 `方法+URL` 存，上限 120 条）；
+`gh_status.stats` 新增 `{ requests, notModified, rateLimited, cached }`，审计页显式展示
+「请求 N 次 · 304 命中 M 次 · 缓存 K 个端点 · 限流 L 次」。写请求一律不走条件请求。
+
+### F-16 键盘流
+
+`?` 快捷键表、`:` 只打命令、`/` 只搜索（三个入口共用 F-01 的命令注册表），
+`j` / `k` 在收件箱的 PR 列表里移动、`Enter` 打开光标所在条目、`Esc` 关闭。
+在输入框里按这些键不会被吞（`input/textarea/select` 一律放过）。
+
+### 面板 401 的真实根因与修正（N-01 补正，实测发现）
+
+真机上刷新面板后**整页 401**：`/github-console/bridge` 回 200 并下发 cookie（审计行
+`bridge.token ok=true len=64`），紧接着每一次 `/api/*` 都是 `bridge.reject … cookie=absent cookieLen=0`
+——浏览器**没有保存**这个 cookie（面板所在的宿主表面是不透明源，`SameSite=Strict` 既不写也不回传）。
+
+- 新增 `GET /github-console/bridge/token`：browser 拿不到 cookie 时，从**同一条宿主围栏**背后取令牌，
+  审计记号 `bridge.token-bearer`。cookie 仍是首选与默认；页面脚本读不到令牌这一点在支持 cookie 的宿主里不变。
+- 客户端改为「cookie → 重取 cookie → 围栏 bearer → 清掉重取一次」四级，失败时给可操作提示
+  （`BRIDGE_UNAUTHORIZED`），不再显示光秃秃的 `unauthorized`。
+- `bridge.reject` / `bridge.token` 诊断行只记**存在性与长度**（`cookie=absent`、`expectedLen=64`），
+  绝不记值——这次根因就是靠它定位的。
+- 顺带修：状态没读到版本时顶栏显示 `v—`，不再假装 `v0.1.0`。
+
+### 已知限制
+
+- 健康条的「配额」依赖 `/rate_limit` 读取成功；读不到时显示「配额未知」而不是猜。
+- 审计页一次列很多行时，`replay` 字段会占用预算，500 行请求实际只回来约 45 行（带说明）；
+  要更多行请按 `filter` 缩小范围。
+- 重放命令不含请求体，写请求必须自己补 `body.json`。
+- 前两轮遗留的**未验证项仍然未验证**：sealed box 端到端、多安装下的 `/graphql`、真 symlink 仓库、
+  真稀疏检出、Linux CI。本机 `dsh` 可以加载与刷新，但没有真实 GitHub 仓库凭据的那几条依旧没有证据。
+
 ## 0.10.2
 
 一个**静默失败**的 bug（D-16），影响「市场索引」的本地副本。无新配置项，无破坏性变更。

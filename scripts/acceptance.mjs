@@ -297,7 +297,11 @@ async function checkA03() {
   for (const pattern of [/^export function apply\(/m, /^export const inject = /m]) {
     if (!pattern.test(index)) return fail(`index.js: the host entry (${pattern}) is missing`)
   }
-  return pass(`tools=${snapshot.count}/41 index.js=${lines} lines lib=${libs.length} modules`)
+  // The denominator is read from the fixture instead of being written down:
+  // `scripts/gates.mjs` asserts against the same `count`, and a hard-coded `41`
+  // here had already drifted from it once (docs/decisions/0002 §6.2).
+  const fixtureCount = JSON.parse(read('test/fixtures/tools.snapshot.json')).count
+  return pass(`tools=${snapshot.count}/${fixtureCount} index.js=${lines} lines lib=${libs.length} modules`)
 }
 
 /* ---------------- A04 · D-04 ---------------- */
@@ -370,7 +374,14 @@ async function checkA05() {
   for (const code of ['ECONNRESET', 'EPIPE']) {
     if (gateMatch[1].includes(code)) return fail(`replay gate must not replay ${code}`)
   }
-  if (!/idempotent \|\| PRE_SEND_FAILURES\.test/.test(host)) return fail('request(): the replay gate ignores the method kind')
+  // The replay gate now lives in `bypassDecision()` (0002 §8.9) instead of an
+  // inline if-chain, so the method kind is asserted over the whole module body:
+  // `idempotent` must still be an input, and the pre-send pattern must still be
+  // what a non-idempotent request is measured against.
+  if (!/if \(!idempotent && !PRE_SEND_FAILURES\.test\(codes\)\) return ''/.test(host)) {
+    return fail('request(): the replay gate ignores the method kind')
+  }
+  if (!/bypassDecision\(\{ hostsHit, errorCodes, idempotent/.test(host)) return fail('request(): the bypass decision is not the shared one')
   if (!/network\.bypassReason/.test(host)) return fail('gh_status: network.bypassReason missing')
   if (!/state\.bypassReason = reason/.test(host)) return fail('transport: a proven hijack does not record a reason')
 
@@ -548,11 +559,13 @@ async function checkA07() {
   const missing = branches.filter(([, needle]) => !has(needle)).map(([label]) => label)
   if (missing.length) return fail(`no passing case for: ${missing.join(', ')}`)
 
-  // The resolution rules live in lib/install.mjs after the D-03 split; lib/gh.mjs
-  // only wires the factory to the single write gate.
+  // The resolution rules live in lib/install-resolve.mjs (they sat in
+  // lib/install.mjs until the cache/resolve split); lib/install.mjs keeps the
+  // per-id token cache, and lib/gh.mjs only wires the factory to the write gate.
+  const resolveSource = read('lib/install-resolve.mjs')
   const installSource = read('lib/install.mjs')
   for (const marker of ['AUTH_INSTALLATION_UNMATCHED', '/installation`', 'byOwner', 'pinned']) {
-    if (!installSource.includes(marker)) return fail(`lib/install.mjs: ${marker} is missing`)
+    if (!resolveSource.includes(marker)) return fail(`lib/install-resolve.mjs: ${marker} is missing`)
   }
   if (!/const installationTokens = new Map\(\)/.test(installSource)) {
     return fail('lib/install.mjs: the token cache is not per installation id')
@@ -560,7 +573,7 @@ async function checkA07() {
   // Both lookups have to be signed with the App JWT; an installation token is
   // refused there, which is why this is asserted rather than assumed.
   for (const pattern of [/\/app\/installations\?per_page=100', \{ auth: 'app' \}/, /\/installation`, \{\s*auth: 'app'/]) {
-    if (!pattern.test(installSource)) return fail(`lib/install.mjs: an App-JWT lookup lost its auth: 'app' (${pattern})`)
+    if (!pattern.test(resolveSource)) return fail(`lib/install-resolve.mjs: an App-JWT lookup lost its auth: 'app' (${pattern})`)
   }
   if (!/createInstallations\(\{ call, readRecord, writeRecord \}\)/.test(read('lib/gh.mjs'))) {
     return fail('lib/gh.mjs: createInstallations is not wired to call()/readRecord()/writeRecord()')
@@ -596,6 +609,10 @@ async function panelGate() {
   const ctx = { get: (name) => (name === 'credentials' ? credentials : null), effect: (fn) => fn(), on: () => () => {} }
   const app = { ui: { tab: '', privacy: null, nonce: 0 }, bridge: { token: '', attached: false, tokenPromise: null } }
   const gh = { waitForCredentials: async () => credentials, status: async () => ({ ok: true }), readRecord: async () => undefined }
+  // `/api/status` also reports the current binding (0007 / F-09b), which index.js
+  // always supplies as a real createWorkspace(); this double was written before
+  // that field existed and answered only the credential slot.
+  const workspace = { read: async () => ({ owner: '', name: '', source: '', boundAt: '', gitRoot: '' }) }
   const panel = createPanel({
     ctx,
     cfg: normalizeConfig({}),
@@ -606,6 +623,7 @@ async function panelGate() {
     resolveDir: (dir) => dir,
     discover: async () => ({}),
     transport: {},
+    workspace,
   })
   await app.bridge.tokenPromise
   return { panel, token }
@@ -705,19 +723,94 @@ async function checkA12() {
   const { createApprovalGate } = await import(pathToFileURL(path.join(root, 'lib', 'approval.mjs')).href)
   const seam = createApprovalGate({ get: (name) => (name === 'approval' ? { request: async () => 'allowed-once' } : null) })
   const mergeArgs = { owner: 'me', name: 'plugin', number: 4, confirm: true }
-  if (seam.decide({ name: 'gh_pull_merge', arguments: mergeArgs }).kind !== 'ask') {
-    return fail('gh_pull_merge was not sent to the approval seam')
+  // 0002: the surface is registered under the target spelling, so the live
+  // assertions use `tool` + `action`. The legacy names are still judged by the
+  // table (test/destructive.test.mjs proves both spellings reach the same row),
+  // but nothing ships under them any more.
+  if (seam.decide({ name: 'gh_pulls', arguments: { ...mergeArgs, action: 'merge' } }).kind !== 'ask') {
+    return fail('gh_pulls#merge was not sent to the approval seam')
   }
   // Reopening is not destructive: asking there would train the user to click yes.
-  if (seam.decide({ name: 'gh_issue_update', arguments: { owner: 'me', name: 'plugin', number: 4, state: 'open' } }).kind !== 'allow') {
-    return fail('gh_issue_update asks on a reopen (only state: closed is destructive)')
+  if (seam.decide({ name: 'gh_issues', arguments: { action: 'update', owner: 'me', name: 'plugin', number: 4, state: 'open' } }).kind !== 'allow') {
+    return fail('gh_issues#update asks on a reopen (only state: closed is destructive)')
   }
   const degraded = createApprovalGate({ get: () => null })
-  if (degraded.decide({ name: 'gh_pull_merge', arguments: mergeArgs }).kind !== 'allow') {
+  if (degraded.decide({ name: 'gh_pulls', arguments: { ...mergeArgs, action: 'merge' } }).kind !== 'allow') {
     return fail('the gate answers ask without an approval service (the host would deny fail-closed and lock it off)')
   }
-  if (degraded.markerFor('gh_pull_merge', mergeArgs) !== 'unavailable') {
+  if (degraded.markerFor('gh_pulls', { ...mergeArgs, action: 'merge' }) !== 'unavailable') {
     return fail('the degraded audit marker is not "unavailable"')
+  }
+
+  // The judgement table (docs/decisions/0003 §3.4): `asksFor` is generated from
+  // it, and every entry must name a tool the bundle really registers. This is the
+  // assertion whose absence produced the original bug — a list of names the agent
+  // could not call.
+  const registry = JSON.parse(read('test/fixtures/tools.snapshot.json')).tools
+  const registered = new Set(registry.map((tool) => tool.name))
+  const asks = seam.status(registry)
+  if (asks.asksForFormat !== '<tool>[#<action>][:<key>=<value>]') {
+    return fail(`asksForFormat is ${JSON.stringify(asks.asksForFormat)}, expected the documented grammar`)
+  }
+  const ghosts = asks.asksFor.filter((entry) => !registered.has(entry.split(/[#:]/)[0]))
+  if (ghosts.length) return fail(`asksFor names tools that are not registered: ${ghosts.join(', ')}`)
+  if (!asks.asksFor.length) return fail('asksFor is empty: the judgement table produced no entry for the registered surface')
+  if (asks.asksFor.includes('gh_batch')) return fail('asksFor still reports a whole tool instead of tool x action x condition')
+  // 0003 §3.2: the list is exactly these eighteen entries, in this order. The
+  // table is unchanged by the rename; only the spelling it resolves to is. F-11 and
+  // F-08 added four rows (label delete, milestone delete, update-branch, revert) —
+  // each one a write whose undo is incomplete or absent (§1.10/§1.11). F-07 adds
+  // secret-delete (§1.12): GitHub never returns a secret's value, so the delete
+  // cannot be undone from inside the tool, and it stays that way once secret-set
+  // exists — writing needs no old value, restoring does.
+  const expected = [
+    'gh_actions#dispatch',
+    'gh_actions#rerun',
+    'gh_batch:op=close',
+    'gh_batch:op=rerun',
+    // F-12: closing a discussion takes it off every open list and `reopen` is not
+    // exposed; deleting a gist has no restore endpoint at all (0003 §1.13).
+    'gh_discussions#close',
+    // This batch adds the discussion delete (0003 §1.14): every reply goes with it
+    // and GitHub has no restore endpoint.
+    'gh_discussions#delete',
+    'gh_gists#delete',
+    'gh_issues#label-delete',
+    'gh_issues#milestone-delete',
+    'gh_issues#update:state=closed',
+    // ...and the project item removal: the field values die with the item and no
+    // endpoint lists them afterwards (0003 §1.14).
+    'gh_projects#remove',
+    'gh_pulls#merge',
+    'gh_pulls#revert',
+    'gh_pulls#update-branch',
+    'gh_releases#asset',
+    'gh_releases#create',
+    'gh_repos#delete',
+    'gh_repos#secret-delete',
+    // F-07b: the overwrite half of secret-set. Creating a name destroys nothing
+    // and stays off this list; replacing one destroys a value nobody can read, so
+    // it asks — and only the caller's explicit `overwrite: true` brings it here.
+    'gh_repos#secret-set:overwrite=true',
+    'plugin_publish#publish',
+    'plugin_publish#resume',
+    'plugin_release#asset',
+    'plugin_release#npm_publish',
+  ]
+  if (JSON.stringify(asks.asksFor) !== JSON.stringify(expected)) {
+    return fail(`asksFor is ${JSON.stringify(asks.asksFor)}, expected ${JSON.stringify(expected)}`)
+  }
+
+  // A read that shares a name with a destructive row stays exempt, and op=reopen
+  // is the undo of op=close.
+  if (seam.decide({ name: 'gh_pulls', arguments: { ...mergeArgs, action: 'list' } }).kind !== 'allow') {
+    return fail('a read under the same tool name is judged destructive')
+  }
+  if (seam.decide({ name: 'gh_batch', arguments: { op: 'reopen', targets: [{}], confirm: true } }).kind !== 'allow') {
+    return fail('op=reopen is the undo of op=close and must not ask')
+  }
+  if (seam.decide({ name: 'gh_releases', arguments: { action: 'create', tag: 'v1', confirm: true } }).kind !== 'ask') {
+    return fail('gh_releases#create is a net-new A row and must ask')
   }
 
   const index = read('index.js')
@@ -725,13 +818,17 @@ async function checkA12() {
     return fail('index.js: the pre-execute listener is missing or not bound to an effect (a reload would keep it)')
   }
   if (!/approvalMarker\(\)/.test(read('lib/gh.mjs'))) return fail('lib/gh.mjs: the write audit row does not record the approval channel')
+  // The three host codes must be named where the destructive descriptions now
+  // live — the surface is five modules since gh_repos / gh_pulls moved out, so
+  // one read is not enough.
+  const surface = ['lib/tools.mjs', 'lib/tools-repo.mjs', 'lib/tools-pulls.mjs', 'lib/tools-git.mjs', 'lib/tools-plugin.mjs'].map((name) => read(name)).join('\n')
   for (const marker of ['APPROVAL_REJECTED', 'APPROVAL_CANCELLED', 'APPROVAL_UNAVAILABLE']) {
-    if (!read('lib/tools.mjs').includes(marker)) return fail(`lib/tools.mjs: ${marker} is not named in any tool description`)
+    if (!surface.includes(marker)) return fail(`the tool surface: ${marker} is not named in any tool description`)
   }
 
   return pass(
     `rejected=no-request allowed-once=1 request scope=decision tests=${counts.tests} audit=approval\n` +
-      'A12 manual: 审批策略 ask 时真实触发一次 gh_pull_merge，截图审批卡片（隐私模式），拒绝后确认工具返回宿主 APPROVAL_REJECTED 且 gh_audit 无写行；步骤由 B6 写入 docs/SELF-TEST.md',
+      'A12 manual: 审批策略 ask 时真实触发一次 gh_pulls#merge，截图审批卡片（隐私模式），拒绝后确认工具返回宿主 APPROVAL_REJECTED 且 gh_audit 无写行；步骤由 B6 写入 docs/SELF-TEST.md',
   )
 }
 
@@ -845,8 +942,21 @@ async function checkA13() {
   if (transport.throttle.writePerSecond !== 2 || transport.throttle.gitPerSecond !== 8) {
     return fail(`the transport ignores the configured rates: ${transport.throttle.writePerSecond}/${transport.throttle.gitPerSecond}`)
   }
-  for (const tool of ['gh_issue_create', 'gh_issue_comment', 'gh_pull_create', 'gh_pull_comment', 'gh_workflow_dispatch']) {
-    if (!read('lib/tools.mjs').includes(`name: '${tool}'`)) return fail(`${tool} disappeared`)
+  // 0002: the five create-class writes are actions of three tools, so the check
+  // is "this tool registers this action", read from the fixture the gate compares
+  // against — a rename that reached the code but not the schema shows up here.
+  const registry = JSON.parse(read('test/fixtures/tools.snapshot.json')).tools
+  for (const [tool, action] of [
+    ['gh_issues', 'create'],
+    ['gh_issues', 'comment'],
+    ['gh_pulls', 'create'],
+    ['gh_pulls', 'comment'],
+    ['gh_actions', 'dispatch'],
+  ]) {
+    const found = registry.find((item) => item.name === tool)
+    if (!found) return fail(`${tool} disappeared`)
+    if (!found.parameters.properties.action.enum.includes(action)) return fail(`${tool} lost action=${action}`)
+    if (!found.parameters.properties.idempotencyKey) return fail(`${tool} lost its idempotencyKey parameter`)
   }
   return pass(`dedupe=1/2 throttle=git5/per1 tests=${counts.tests}`)
 }
@@ -938,6 +1048,177 @@ async function checkA11() {
   return pass(`files=${EVIDENCE_FILES.length} steps=${steps}`)
 }
 
+/* ---------------- A14 · proposal ledger and panel nonce ---------------- */
+
+/**
+ * 0004 in one check: the queue only accepts A-level actions, the panel read
+ * carries the plaintext nonce while the agent read never does, a wrong nonce is
+ * a 401 that leaves the proposal pending, and an approved nonce is spent.
+ */
+async function checkA14() {
+  const { status, error, text } = runTests(['test/proposals.test.mjs'])
+  if (error) return fail(`could not run node --test: ${error.message}`)
+  if (!text.trim()) return fail(`no TAP output (node exited ${status})`)
+  const { counts, failing } = parseTap(text)
+  if (counts.fail) return fail(`fail=${counts.fail}: ${failing.slice(0, 3).join(' | ')}`)
+
+  const { createProposals } = await import(pathToFileURL(path.join(root, 'lib', 'proposals.mjs')).href)
+  const { createPanel } = await import(pathToFileURL(path.join(root, 'lib', 'panel.mjs')).href)
+  const { normalizeConfig } = await import(pathToFileURL(path.join(root, 'lib', 'context.mjs')).href)
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dgc-a14-'))
+  const token = 'c'.repeat(64)
+  const credentials = {
+    readRecord: async () => ({ kind: 'grant', payload: { token } }),
+    modifyRecord: async (_key, mutation) => mutation({ kind: 'grant', payload: { token } }),
+    deleteRecord: async () => {},
+  }
+  const ctx = { get: (name) => (name === 'credentials' ? credentials : null), effect: (fn) => fn(), on: () => () => {} }
+  const app = { ui: { tab: '', privacy: null, nonce: 0 }, bridge: { token: '', attached: false, tokenPromise: null } }
+  const gh = {
+    waitForCredentials: async () => credentials,
+    status: async () => ({ ok: true }),
+    readRecord: async () => undefined,
+    resolveAuth: async () => ({ kind: 'pat', fingerprint: '****oken' }),
+  }
+  const proposals = createProposals({
+    path: path.join(dir, 'proposals.ndjson'),
+    resolveConnection: async () => ({ kind: 'pat', fingerprint: '****oken', account: '' }),
+  })
+  const panel = createPanel({
+    ctx,
+    cfg: normalizeConfig({}),
+    gh,
+    compat: () => ({}),
+    jobs: { create() {}, get() {}, list: () => [] },
+    app,
+    resolveDir: (value) => value,
+    discover: async () => ({}),
+    transport: {},
+    // The panel asks per request now; this composition built its ledger up front.
+    proposalsOf: () => proposals,
+  })
+  await app.bridge.tokenPromise
+
+  const call = async (method, pathname, body) => {
+    const { Readable } = await import('node:stream')
+    const captured = { status: 0, body: '' }
+    const request = Object.assign(Readable.from([JSON.stringify(body || {})]), {
+      method,
+      headers: { authorization: `Bearer ${token}` },
+    })
+    const response = { writeHead: (code) => (captured.status = code), end: (value) => (captured.body = value || '') }
+    await panel.handleHttp(request, response, new URL(pathname, 'http://127.0.0.1'))
+    return { status: captured.status, json: captured.body ? JSON.parse(captured.body) : {} }
+  }
+
+  // A read is not proposable: only the A rows of the judgement table are.
+  const read = await call('POST', '/github-console/api/proposals', { tool: 'gh_pulls', action: 'list', args: {} })
+  if (read.status !== 400 || read.json.code !== 'NOT_PROPOSABLE') return fail(`a read was queued (${read.status} ${read.json.code})`)
+
+  const created = await call('POST', '/github-console/api/proposals', {
+    tool: 'gh_pulls',
+    action: 'merge',
+    args: { owner: 'me', name: 'plugin', number: 7, confirm: true },
+  })
+  if (created.status !== 200 || !created.json.nonce) return fail(`the create route did not return a nonce (${created.status})`)
+  const id = created.json.id
+
+  // 0004 §6.3 step 3: the panel route hands the plaintext back while the proposal
+  // is pending — without it a human could never approve what an agent queued.
+  // The hash never leaves the ledger either way.
+  const listed = await call('GET', '/github-console/api/proposals', {})
+  if (listed.status !== 200) return fail(`the panel read answered ${listed.status}`)
+  if (listed.json.items[0].nonce !== created.json.nonce) return fail('the panel read did not hand back the live nonce')
+  if (listed.json.items[0].nonceHash !== undefined) return fail('the list leaked the nonce hash')
+  // 0004 §3.1: the agent-side reader is a different function and must stay blind,
+  // otherwise an agent could approve its own proposal.
+  const agentSide = await proposals.list()
+  if (JSON.stringify(agentSide).includes(created.json.nonce)) return fail('the agent-side list leaked the nonce')
+
+  const wrong = await call('POST', `/github-console/api/proposals/${id}/approve`, { nonce: 'f'.repeat(32) })
+  if (wrong.status !== 401 || wrong.json.code !== 'NONCE_MISMATCH') return fail(`a wrong nonce answered ${wrong.status} ${wrong.json.code}`)
+  const stillPending = await call('GET', '/github-console/api/proposals', {})
+  if (stillPending.json.items[0].state !== 'pending') return fail('a wrong nonce consumed or voided the proposal')
+
+  const right = await call('POST', `/github-console/api/proposals/${id}/approve`, { nonce: created.json.nonce })
+  if (right.status !== 200 || right.json.state !== 'approved') return fail(`the right nonce did not approve (${right.status})`)
+  // Single use: the plaintext is dropped the moment the proposal leaves pending.
+  const afterApprove = await call('GET', '/github-console/api/proposals', {})
+  if (afterApprove.json.items[0].nonce !== '') return fail('the panel read still handed back a spent nonce')
+  const replay = await call('POST', `/github-console/api/proposals/${id}/approve`, { nonce: created.json.nonce })
+  if (replay.status !== 409 || replay.json.code !== 'PROPOSAL_TERMINAL') return fail(`a replayed nonce answered ${replay.status} ${replay.json.code}`)
+
+  return pass(`nonce=panel-only agent=stripped mismatch=401 replay=409 tests=${counts.tests}`)
+}
+
+/* ---------------- A15 · G-06 ---------------- */
+
+/**
+ * The three assertions 0004 §7.8 asks for, all of them about drift rather than
+ * behaviour: the undo table must stay a projection of the judgement table, a lost
+ * `undone` line must never look retryable, and a proposal that cannot be undone
+ * must say so instead of offering a button the panel would have to grey out.
+ */
+async function checkA15() {
+  const proposals = await import(pathToFileURL(path.join(root, 'lib', 'proposals.mjs')).href)
+  const destructive = await import(pathToFileURL(path.join(root, 'lib', 'destructive.mjs')).href)
+  const createProposalsFor = (file, runUndo) => proposals.createProposals({ path: file, runUndo })
+  if (!Array.isArray(proposals.UNDOABLE) || proposals.UNDOABLE.length !== 2) {
+    return fail(`UNDOABLE should hold the two rows 0003 §2 leaves undoable, got ${proposals.UNDOABLE && proposals.UNDOABLE.length}`)
+  }
+  // §7.2: the projection must not drift. Only an A-level row ever becomes a
+  // proposal, so a row here that is not A-level describes a proposal that cannot
+  // exist — and a row that IS A-level but missing here silently loses its undo.
+  for (const row of proposals.UNDOABLE) {
+    const judged = destructive.JUDGEMENT_TABLE.find((entry) => entry.id === row.id)
+    if (!judged) return fail(`UNDOABLE row ${row.id} is not in JUDGEMENT_TABLE`)
+    if (judged.level !== 'A') return fail(`UNDOABLE row ${row.id} is level ${judged.level}, but only A-level rows become proposals`)
+  }
+
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dgc-a15-')), 'proposals.ndjson')
+  const spec = { tool: 'gh_issues', action: 'update', args: { owner: 'me', name: 'plugin', number: 7, state: 'closed' }, intent: { reason: '', displayReason: '' } }
+
+  // §7.7: a proposal outside UNDOABLE must report undoable:false, so the panel
+  // renders static text instead of a greyed-out button.
+  const plain = createProposalsFor(file, async () => ({ merged: true }))
+  const merged = await plain.create({ tool: 'gh_pulls', action: 'merge', args: { owner: 'me', name: 'plugin', number: 7 }, intent: { reason: '', displayReason: '' } })
+  await plain.approve(merged.id, { nonce: merged.nonce, decidedBy: 'panel' })
+  await plain.execute(merged.id, async () => ({ merged: true }))
+  const notUndoable = (await plain.list()).items[0]
+  if (notUndoable.undoable !== false) return fail('a gh_pulls#merge proposal claims to be undoable')
+  if (notUndoable.undoBy !== null) return fail('a non-undoable proposal still reported an undo deadline')
+
+  // §7.6: a torn `undone` line leaves the fold at `authorized` while the remote
+  // undo already happened. Nothing may signal "retry me".
+  const ledger = createProposalsFor(file, async () => ({ reopened: true }))
+  const created = await ledger.create(spec)
+  await ledger.approve(created.id, { nonce: created.nonce, decidedBy: 'panel' })
+  await ledger.execute(created.id, async () => ({ state: 'closed' }))
+  const authorized = await ledger.undo(created.id)
+  await ledger.undo(created.id, { nonce: authorized.nonce })
+  const kept = fs.readFileSync(file, 'utf8').split('\n').filter((line) => line && !line.includes('"ev":"undone"'))
+  fs.writeFileSync(file, `${kept.join('\n')}\n`, 'utf8')
+
+  const reloaded = createProposalsFor(file, async () => ({ reopened: true }))
+  const unknown = (await reloaded.list()).items.find((item) => item.id === created.id)
+  if (!unknown || unknown.undo.state !== 'authorized' || unknown.undo.unknown !== true) {
+    return fail('a lost undone line is not reported as unknown')
+  }
+  if (unknown.undo.nonceHash !== undefined || unknown.undo.nonce !== undefined) return fail('the unknown undo still exposes a nonce')
+  const panel = await reloaded.listForPanel()
+  const panelItem = panel.items.find((item) => item.id === created.id)
+  if (panelItem.undo.nonce !== '') return fail('the panel was handed a nonce for an undo whose result is unknown')
+  let retried = ''
+  try {
+    await reloaded.undo(created.id, { nonce: authorized.nonce })
+  } catch (error) {
+    retried = error.code || ''
+  }
+  if (retried !== 'UNDO_RESULT_UNKNOWN') return fail(`an unknown undo answered ${retried || 'success'} instead of refusing to re-send`)
+
+  return pass(`undoable=${proposals.UNDOABLE.length}/2 A-level unknown=refused notUndoable=false`)
+}
+
 /* ---------------- registry ---------------- */
 
 const CHECKS = [
@@ -954,6 +1235,8 @@ const CHECKS = [
   { id: 'A11', defect: 'D-11', title: 'external evidence files', run: checkA11 },
   { id: 'A12', defect: 'D-12', title: 'host approval for destructive tools', run: checkA12 },
   { id: 'A13', defect: 'D-13', title: 'idempotency and write throttle', run: checkA13 },
+  { id: 'A14', defect: 'D-15', title: 'proposal ledger and panel nonce', run: checkA14 },
+  { id: 'A15', defect: 'G-06', title: 'undo window and undo projection', run: checkA15 },
 ]
 
 function selection(argv) {
@@ -968,7 +1251,7 @@ async function main() {
   const only = selection(process.argv.slice(2))
   const selected = only ? CHECKS.filter((check) => check.id === only) : CHECKS
   if (!selected.length) {
-    console.error(`unknown check: ${only} (expected A01..A13 or D-01..D-13)`)
+    console.error(`unknown check: ${only} (expected A01..A14 or D-01..D-15)`)
     process.exit(2)
   }
   let failed = 0

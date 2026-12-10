@@ -70,7 +70,7 @@ node scripts/acceptance.mjs --only A02
 ```
 A01 PASS range=>=0.2.1-0 <0.3.0-0 baseline=ok leak=blocked probe=ok
 A02 PASS tests=N fail=0 skipped=N flows=4/4 files=N
-A03 PASS tools=41/41 index.js=N lines lib=N modules
+A03 PASS tools=21/21 index.js=N lines lib=N modules
 A05 PASS bypassDefault=false route=direct:system-dns cases=7/7
 A07 PASS cases=6/6 branches=5/5 cache=map resolvedFor=yes
 A08 PASS timingSafeEqual=used panelToken401=yes
@@ -118,12 +118,12 @@ A13 PASS dedupe=1/2 …
 - `network.route` 为空：还没发过请求，点一次「刷新」；一直为空则看 `network.hint`。
 - `auth.kind` 是 `none`：按第 3 步的「连接方式」先连接，别在没连上时判断其他字段。
 
-## 4 审批卡与拒绝语义（`gh_pull_merge`）
+## 4 审批卡与拒绝语义（`gh_pulls action=merge`）
 
 **命令**
 
-1. 在 DSH 的审批设置里，把 `gh_pull_merge` 的策略设为 `ask`（默认策略就是 `ask` 时可跳过这步）；
-2. 对 Agent 说：`gh_pull_merge owner=<owner> name=<repo> number=<n>`（**不要**加 `confirm: true`）；
+1. 在 DSH 的审批设置里，把 `gh_pulls` 的策略设为 `ask`（`0003` 判定表里 `gh_pulls#merge` 是无条件 A 级，默认就会弹卡）；
+2. 对 Agent 说：`gh_pulls action=merge owner=<owner> name=<repo> number=<n>`（**不要**加 `confirm: true`）；
 3. 审批卡弹出后点「拒绝」；
 4. 对 Agent 说：`gh_audit limit=5`。
 
@@ -148,14 +148,14 @@ A13 PASS dedupe=1/2 …
 
 1. 在插件配置（`cordis.patch.yml` 的 `config`）里加 `readOnly: true`，重载插件；
 2. 对 Agent 说：`gh_status`，确认 `auth.readOnly` = `true`；
-3. 对 Agent 说：`gh_issue_create owner=<owner> name=<repo> title=<标题> body=<正文>`（任意写工具都行）；
+3. 对 Agent 说：`gh_issues action=create owner=<owner> name=<repo> title=<标题> body=<正文>`（任意写工具都行）；
 4. 对 Agent 说：`gh_audit limit=5`。
 
 **期望**
 
 - `gh_status.auth.readOnly` = `true`，`readOnlyReason` = `配置里把 readOnly 设成了 true`；
 - 写工具被拒，错误码 `READ_ONLY`，消息含 `只读模式已开启（readOnly: true），写操作已拒绝`；
-- 读工具（`gh_status`、`gh_board`、`gh_issues`）照常工作；
+- 读工具（`gh_status`、`gh_issues` 的 `action=board` / `action=list`）照常工作；
 - `gh_audit` 里**留痕**一行 `ok: false`、`detail: readOnly` —— 被拒的写也要有审计，这是有意设计。
 
 **失败时怎么办**
@@ -172,14 +172,14 @@ A13 PASS dedupe=1/2 …
 2. 用**同一个** App，再在一个组织下安装一次，勾选组织里的一个测试仓库；
 3. 面板「连接」页点「刷新安装」，确认 `installationCount` = `2`；
 4. 对 Agent 说：`gh_status`，看 `installationMatch` 与每个 `installations[].resolvedFor`；
-5. **不要改任何设置**，直接对 Agent 说：`gh_board owner=<组织> name=<repo>`（换成组织那个仓库），
-   再对个人仓库说一次 `gh_board owner=<owner> name=<repo>`。
+5. **不要改任何设置**，直接对 Agent 说：`gh_issues action=board owner=<组织> name=<repo>`（换成组织那个仓库），
+   再对个人仓库说一次 `gh_issues action=board owner=<owner> name=<repo>`。
 
 **期望**
 
 - `installationMatch` = `auto(repo)`；
 - `installations[]` 里两个条目各带 `resolvedFor`：`<个人>/<repo>` 与 `<组织>/<repo>`，互不覆盖；
-- 两个仓库的 `gh_board` 都成功，用的分别是各自的安装令牌——中间不需要手动切仓库、
+- 两个仓库的 `gh_issues action=board` 都成功，用的分别是各自的安装令牌——中间不需要手动切仓库、
   也不需要把 `installationId` 写进配置；
 - 两个安装都没有的仓库，错误体里**列出候选**（哪个安装能访问哪些仓库），而不是沉默失败。
 
@@ -197,9 +197,9 @@ A13 PASS dedupe=1/2 …
 
 1. 准备一个**测试仓库**（别用生产仓库），本地目录里放 ≥300 个文件（其中放一个带执行位的脚本，
    Linux/macOS 下 `chmod +x`，Windows 下用 git 记录的执行位）；
-2. 对 Agent 说：`plugin_publish dir=~/…/my-plugin owner=<owner> repo=<repo> confirm: true`；
-3. 拿到 job id 后对 Agent 说：`plugin_publish_status jobId=<job id>`；
-4. 回读远端：对 Agent 说 `gh_tree owner=<owner> name=<repo> ref=<分支>`；
+2. 对 Agent 说：`plugin_publish action=publish dir=~/…/my-plugin owner=<owner> repo=<repo> confirm: true`；
+3. 拿到 job id 后对 Agent 说：`plugin_publish action=status jobId=<job id>`；
+4. 回读远端：对 Agent 说 `gh_repos action=tree owner=<owner> name=<repo> ref=<分支>`；
 5. 本地对照：`find ~/…/my-plugin -type f | sed "s|^~/…/my-plugin/||" | sort > ~/local.txt`
    （Windows 用 `Get-ChildItem -Recurse -File` 等价写法）。
 
@@ -207,10 +207,10 @@ A13 PASS dedupe=1/2 …
 
 - 预检不 block，且**没有任何文件被静默丢弃**：`files` / `assets` / `droppedByBudget` 三个数字都看得见，
   `complete` = `true`；
-- `plugin_publish_status` 的步骤里能看到 `push 1/2：本批 N 个文件`、`push 2/2：本批 M 个文件`
+- `plugin_publish action=status` 的步骤里能看到 `push 1/2：本批 N 个文件`、`push 2/2：本批 M 个文件`
   （>300 文件必然分批，每批 ≤250 文件 / ≤6 MB），最终汇总 `push n/n：… （每批 a/b/c） → <分支> @ <sha7>`；
 - 提交信息是 `… (1/2)`、`… (2/2)`，仍是合法的 Conventional Commits（第 1 步/CI 会验）；
-- `gh_tree` 的路径集合与本地 `sort` 结果**全等**（数量与路径逐条相同），
+- `gh_repos action=tree` 的路径集合与本地 `sort` 结果**全等**（数量与路径逐条相同），
   执行位在回读的 `mode` 里是 `100755`；
 - 远端 `.github/workflows/*` 没被这次推送删掉（删除同步的保护名单）。
 
@@ -354,6 +354,68 @@ sed -n '/## 已知限制/,/^## /p' README.md
 - 若 README 与本清单**互相矛盾**，那是文档漂移：以 README 为准并提 issue（说明是哪一条、哪一行）。
 
 ---
+
+## 13 控制台自省（0.11.0：V-01 / F-13 / F-14 / F-15 / F-16）
+
+这一节都是**面板上看得见**的项，静态门禁证明不了；契约在 `docs/decisions/0008`。
+
+**13.1 健康条（V-01）**
+
+1. 打开面板，看标题下面那条：应有「健康」+ 四项——配额、令牌、审计、宿主，每项前面一个小圆点；
+2. 断开连接（`gh_auth` 的 `pat-clear`，或面板里清掉凭据）再刷新：配额应变「配额未知」、
+   令牌应变「未连接」——**不是**绿色、也不是「配额 0/0」；
+3. 点右侧「去处理」：应跳到「设置 → 连接方式」。
+
+判定：「未知」不算通过。`unknown` 与 `ok` 必须能从文字上分开。
+
+**13.2 审计重放（F-13）**
+
+1. 设置 → 审计 → 点「全部」；
+2. 任一行点「重放」：应展开「请求 ID … · 耗时 … ms」与一条 `curl` 命令；
+3. 命令里只能是 `$GITHUB_TOKEN`，**搜不到任何真实令牌片段**；写请求的命令以 `-d @body.json` 结尾，
+   并有一句「审计不记录请求体」的说明。
+
+**13.3 输出预算（F-15）**
+
+```
+gh_audit { "action": "list", "limit": 500 }
+```
+
+期望：结果里出现 `truncated`，`dropped` 指出被砍的是哪个字段、`kept` 多少、`had` 多少，
+`total` 是 `null`。**不能**出现「悄悄少给一半、且没有任何说明」的结果。
+
+**13.4 请求统计（F-14）**
+
+在同一页刷新一次审计，`gh_status.stats` 的 `notModified` 应增长（条件读命中 304），
+`cached` 是当前持有验证器的端点数。写请求不会命中 304。
+
+**13.5 键盘流（F-16）**
+
+1. 按 `?`：出现快捷键表；`Esc` 关闭；
+2. 按 `:`、`/`：命令面板打开，输入框提示分别变成「输入命令名…」「搜索 issues / 仓库…」；
+3. 收件箱里按 `j` / `k`：PR 列表高亮上下移动，`Enter` 打开那一条；
+4. 在任意输入框里按 `j`：应该只打出一个字母，**不能**移动列表。
+
+**13.6 截图（0.11.0 已重拍 3 张）**
+
+0.11.0 的面板信息架构是 5 个视图（总览 / 仓库 / 收件箱 / 动态 / 设置）+ 4 个设置子页
+（连接方式 / 审批队列 / 发布与市场 / 审计）。`screenshots.json` 现在只列**重拍过的三张**：
+
+| 文件 | 拍的是什么 |
+|---|---|
+| `01-overview.png` | 顶栏（版本/连接/只读闸门）+ **健康条四项** + 发现卡 + 总览卡 |
+| `02-repos.png` | 仓库视图与四个子页签（文件 / 分支与标签 / Issue·PR 看板 / 本地改动）——看板已是子页，不再是顶层页签 |
+| `03-settings-publish.png` | 「发布与市场」降级为设置里的一页 + 首次进设置的引导卡 |
+
+**审计页有意不对外发**：它的每一行就是证据本身，`action` 里带真实 installation id
+（例如 `POST /app/installations/<id>/access_tokens`），而隐私模式只该遮蔽**本机路径与本地面板名**，
+改写证据文本等于伪造证据。要分享审计页请自己打码后再发。
+
+旧的 `01-status.png` / `02-publish.png` / … / `07-audit.png` 是 0.10.x 的界面，**已不在清单里**，
+留在目录里仅作历史对照。
+
+**拍法（有桌面控制时）**：面板右上角「隐私：开」→ 用宿主的视图切换（本插件是 `gh_ui {view, sub, privacy}`）
+逐页切 → 截图 → 按窗口区域裁到面板列 → 存 `assets/screenshots/`。
 
 ## 附：一次完整自测的顺序
 

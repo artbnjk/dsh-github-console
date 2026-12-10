@@ -24,6 +24,9 @@ window.__ModuleLoader__.load({
      * file free of a second copy of every string.
      */
     const LOCALE_NS = 'dsh-github-console'
+    // V-10: one flag, written once, so the first-visit card cannot come back on
+    // every render or every reload.
+    const ONBOARD_KEY = 'dsh-github-console.onboarded'
     const LOCALE_DICT_URL = '/github-console/locale/panel-en.json'
     let translate = (key) => key
     let localeRevision = 0
@@ -127,28 +130,50 @@ window.__ModuleLoader__.load({
       return localeRevision
     }
 
-    function readBridge() {
-      return typeof window === 'undefined' ? undefined : window.__DGH_BRIDGE__
-    }
+    // N-01: the bridge token arrives as an HttpOnly cookie that
+    // `/github-console/bridge` sets, so this module normally never holds the value
+    // — `same-origin` on each request is all it takes for the browser to attach it.
+    //
+    // **A real host broke that**: the panel runs in a surface with an opaque origin,
+    // where a `SameSite=Strict` cookie is neither stored nor sent. The evidence was
+    // `bridge.token ok=true` immediately followed by
+    // `bridge.reject … cookie=absent cookieLen=0` for every route, i.e. a panel that
+    // answered 401 on every page. So the token also exists in memory here, filled
+    // only after the cookie path has already failed, from `/bridge/token` — a route
+    // behind the same host fence, which is the same trust the cookie was meant to
+    // add to. Cookie first, bearer as the fallback that keeps the panel alive.
+    const bridgeAuth = { token: '' }
 
-    // The Host injects the bridge into the page head; if this module evaluates
-    // first, keep looking briefly instead of failing the whole panel.
     function useBridge() {
-      const [bridge, setBridge] = useState(() => readBridge())
+      const [ready, setReady] = useState(false)
       useEffect(() => {
-        if (bridge) return undefined
+        let alive = true
         let tries = 0
-        const timer = setInterval(() => {
-          tries += 1
-          const next = readBridge()
-          if (next || tries > 20) {
-            clearInterval(timer)
-            if (next) setBridge(next)
+        let timer
+        const attempt = async () => {
+          try {
+            const response = await fetch('/github-console/bridge', { credentials: 'same-origin' })
+            if (response.ok) {
+              if (alive) setReady(true)
+              return
+            }
+          } catch {
+            /* the host is not serving the panel yet */
           }
-        }, 300)
-        return () => clearInterval(timer)
-      }, [bridge])
-      return bridge
+          tries += 1
+          // A cold host start can take a while (credential store + apply), and a
+          // panel that gives up silently stays "unauthorized" until the user
+          // reloads by hand — which is what happened on a real restart. 60 × 400 ms
+          // is 24 s, and `makeApi` re-asks on its own after that.
+          if (alive && tries <= 60) timer = setTimeout(attempt, 400)
+        }
+        attempt()
+        return () => {
+          alive = false
+          clearTimeout(timer)
+        }
+      }, [])
+      return ready
     }
 
     const CODE_HINT = {
@@ -156,18 +181,65 @@ window.__ModuleLoader__.load({
       AUTH_EXPIRED: t('凭据已失效，需要重新注册或安装 App'),
       SCOPE_DENIED: t('App 权限不足，到 GitHub 的 App 设置里补授权'),
       RATE_LIMITED: t('触发 GitHub 限流，稍后再试'),
+      BRIDGE_UNAUTHORIZED: t('面板没拿到桥令牌'),
       NOT_FOUND: t('仓库或文件不存在，或未授权给当前 App'),
       REF_CONFLICT: t('远端文件已被修改，请重新读取后再提交'),
       INVALID: t('GitHub 拒绝了这次请求（参数或状态不合法）'),
     }
 
-    function makeApi(bridge) {
-      return async function call(route, body) {
-        const response = await fetch(`${bridge.base}/github-console/api/${route}`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${bridge.token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify(body || {}),
-        })
+    function makeApi() {
+      return async function call(route, body, method) {
+        const send = () =>
+          fetch(`/github-console/api/${route}`, {
+            method: method || 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', ...(bridgeAuth.token ? { Authorization: `Bearer ${bridgeAuth.token}` } : {}) },
+            body: method === 'GET' ? undefined : JSON.stringify(body || {}),
+          })
+        // Cookie first, then the fenced bearer token: the second attempt is the one
+        // that works where the host refuses to store the cookie at all.
+        const obtainBearer = async () => {
+          try {
+            const response = await fetch('/github-console/bridge/token', { credentials: 'same-origin' })
+            if (!response.ok) return false
+            // `text()` + parse rather than `.json()`: the rest of this module reads
+            // bodies the same way, and a host stub without `.json()` must not be the
+            // reason the panel goes dark.
+            const raw = await response.text()
+            const data = raw ? JSON.parse(raw) : null
+            if (data && typeof data.token === 'string' && data.token.length >= 32) {
+              bridgeAuth.token = data.token
+              return true
+            }
+          } catch {
+            /* the host is not serving yet */
+          }
+          return false
+        }
+        let response = await send()
+        if (response.status === 401 && !bridgeAuth.token) {
+          // The cookie is session-scoped and the stored token can be rotated, so a
+          // 401 means "ask /bridge for a fresh cookie once", not "the user is out".
+          await fetch('/github-console/bridge', { credentials: 'same-origin' }).catch(() => {})
+          response = await send()
+        }
+        if (response.status === 401) {
+          if (!bridgeAuth.token && (await obtainBearer())) response = await send()
+          if (response.status === 401 && bridgeAuth.token) {
+            // A rotated token: drop the held value, ask once more, then give up.
+            bridgeAuth.token = ''
+            if (await obtainBearer()) response = await send()
+          }
+          if (response.status === 401) {
+            // Still refused: say what to do instead of showing the bare word
+            // "unauthorized". The Host records `bridge.reject` rows with
+            // presence-only detail, which is where the real answer lives.
+            throw Object.assign(new Error(t('桥令牌没拿到：宿主可能刚重启，或浏览器拒收了这个 cookie。点右上角「刷新状态」再试；仍不行就重启 DeepSeek Harness。')), {
+              code: 'BRIDGE_UNAUTHORIZED',
+              status: 401,
+            })
+          }
+        }
         const text = await response.text()
         let data = null
         try {
@@ -232,6 +304,166 @@ window.__ModuleLoader__.load({
           },
         },
         children,
+      )
+    }
+
+    /* ---- V-01: the health strip ---------------------------------------
+     * Four numbers a user needs before handing the panel a write, rendered once
+     * above the tabs so they are true for every view instead of restated per
+     * page. The Host decides the levels (lib/health.mjs); this file owns the
+     * words, because scripts/check-i18n.mjs reads this file and a sentence
+     * assembled on the server would be invisible to that gate.
+     */
+    const HEALTH_TONE = {
+      ok: 'var(--dsw-alias-state-success-primary)',
+      warn: 'var(--dsw-alias-state-warn-primary)',
+      bad: 'var(--dsw-alias-state-error-primary)',
+      unknown: 'var(--dsw-alias-label-secondary)',
+    }
+
+    function healthTone(level) {
+      return HEALTH_TONE[level] || HEALTH_TONE.unknown
+    }
+
+    function humanBytes(value) {
+      const bytes = Number(value) || 0
+      if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+      if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`
+      return `${bytes} B`
+    }
+
+    function healthText(item) {
+      const data = item || {}
+      if (data.key === 'quota') {
+        if (data.remaining === undefined || data.limit === undefined) return t('配额未知')
+        if (data.level === 'bad') return t('配额已用尽')
+        return tf(t('配额 {0}/{1}'), data.remaining, data.limit)
+      }
+      if (data.key === 'token') {
+        if (data.reason === 'no-connection') return t('未连接')
+        if (typeof data.leftMs === 'number' && data.leftMs > 0) return tf(t('令牌 {0} 分钟后到期'), Math.max(1, Math.round(data.leftMs / 60000)))
+        if (data.level === 'bad') return t('令牌已失效')
+        if (data.level === 'warn') return t('令牌待续期')
+        return t('令牌有效')
+      }
+      if (data.key === 'audit') {
+        if (data.bytes === undefined) return t('审计体积未知')
+        return tf(t('审计 {0}/{1}'), humanBytes(data.bytes), humanBytes(data.limit))
+      }
+      if (data.key === 'host') {
+        if (!data.version) return t('宿主未探测')
+        if (data.level === 'warn') return tf(t('宿主 {0}（部分能力缺失）'), data.version)
+        if (data.level === 'bad') return tf(t('宿主 {0} 不受支持'), data.version)
+        return tf(t('宿主 {0}'), data.version)
+      }
+      return t('未知')
+    }
+
+    function healthHint(item) {
+      const data = item || {}
+      if (data.key === 'quota' && data.resetAt) return tf(t('配额窗口在 {0} 重置'), new Date(data.resetAt).toLocaleTimeString())
+      if (data.key === 'token' && data.slot) return tf(t('连接槽：{0}'), data.slot)
+      if (data.key === 'audit') return t('超过上限后会在下一次写入时轮转成 .1')
+      if (data.key === 'host' && data.missing) return tf(t('缺少 {0} 个宿主服务'), data.missing)
+      return ''
+    }
+
+    /** Where a red or yellow item is fixed. `host` has no page: it is the app. */
+    function healthJumpTarget(key) {
+      return {
+        quota: { view: 'settings', sub: 'conn' },
+        token: { view: 'settings', sub: 'conn' },
+        audit: { view: 'settings', sub: 'audit' },
+      }[key] || null
+    }
+
+    function HealthStrip({ health, onJump }) {
+      const items = health && Array.isArray(health.items) ? health.items : []
+      if (!items.length) return null
+      // The one item that would be fixed first: the worst level, first seen.
+      const urgent = items.find((item) => item.level === 'bad') || items.find((item) => item.level === 'warn') || null
+      const target = urgent ? healthJumpTarget(urgent.key) : null
+      return h('div', { style: { ...S.card, display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap', padding: '8px 13px' } },
+        h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, t('健康')),
+        items.map((item) =>
+          h('span', {
+            key: item.key,
+            title: healthHint(item),
+            style: { display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, color: healthTone(item.level) },
+          },
+            h('span', { style: { width: 6, height: 6, borderRadius: 999, background: healthTone(item.level), flex: '0 0 auto' } }),
+            healthText(item),
+          ),
+        ),
+        target && onJump
+          ? h('button', {
+              style: { ...S.button, marginLeft: 'auto', padding: '2px 10px', fontSize: 12 },
+              onClick: () => onJump(target),
+            }, t('去处理'))
+          : null,
+      )
+    }
+
+    /* ---- F-16: the keyboard layer --------------------------------------
+     * The palette (F-01) was already a keyboard surface; this adds the three
+     * things a console user reaches for next, and nothing more: `:` and `/` open
+     * the palette with a stated intent, `?` lists the keys, and `j`/`k` move a
+     * cursor through the list that is actually open. The definitions stay in
+     * lib/commands.mjs — this file only decides which key opens what.
+     */
+    const SHORTCUTS = [
+      { keys: 'Ctrl/⌘ + K', what: t('打开命令面板（命令与搜索同一个面板）') },
+      { keys: ':', what: t('只打命令：面板会在命令这一侧打开') },
+      { keys: '/', what: t('只搜索：issues / 仓库 / 提交 / 用户') },
+      { keys: 'j / k', what: t('在收件箱的 PR 列表里上下移动') },
+      { keys: 'Enter', what: t('打开光标所在的那一条') },
+      { keys: 'Esc', what: t('关闭面板与帮助') },
+      { keys: '?', what: t('显示这份快捷键表') },
+    ]
+
+    function ShortcutHelp({ onClose }) {
+      return h('div', {
+        style: { position: 'fixed', inset: 0, zIndex: 60, background: 'rgba(0,0,0,0.35)', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', paddingTop: '12vh' },
+        onMouseDown: onClose,
+      },
+        h('div', {
+          style: { width: 'min(460px, 92vw)', background: 'var(--dsw-alias-bg-layer-1)', border: '1px solid var(--dsw-alias-border-l2)', borderRadius: 12, boxShadow: '0 18px 50px rgba(0,0,0,0.35)', padding: 14 },
+          onMouseDown: (event) => event.stopPropagation(),
+        },
+          h('div', { style: { ...S.line, justifyContent: 'space-between' } },
+            h('strong', { style: { fontSize: 13 } }, t('快捷键')),
+            h('button', { style: { ...S.button, padding: '1px 9px', fontSize: 11 }, onClick: onClose }, t('关闭')),
+          ),
+          SHORTCUTS.map((item) =>
+            h('div', { key: item.keys, style: S.line },
+              h('span', { style: { ...S.meta, width: 92, flex: '0 0 auto' } }, item.keys),
+              h('span', { style: S.value }, item.what),
+            ),
+          ),
+        ),
+      )
+    }
+
+    /* ---- F-13: one audit row, with the command that reproduces it ------ */
+    function AuditRow({ entry }) {
+      const [open, setOpen] = useState(false)
+      const replay = entry.replay || null
+      return h('div', { style: { borderBottom: '1px solid var(--dsw-alias-border-l1)' } },
+        h('div', { style: S.row },
+          h('span', { style: { ...S.meta, width: 150 } }, String(entry.at || '').replace('T', ' ').slice(0, 19)),
+          h('span', { style: S.name }, String(entry.action || '')),
+          h('span', { style: S.meta }, entry.ok === false ? `${t('被拒绝')}${entry.detail ? ` · ${entry.detail}` : ''}` : entry.account || ''),
+          replay
+            ? h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, onClick: () => setOpen((value) => !value) }, open ? t('收起') : t('重放'))
+            : null,
+        ),
+        open && replay
+          ? h('div', { style: { padding: '2px 6px 10px' } },
+            h('p', { style: S.notice }, tf(t('请求 ID {0} · 耗时 {1}'), replay.requestId || t('未记录'), replay.ms === null ? t('未记录') : `${replay.ms} ms`)),
+            h(CopyValue, { label: t('等价命令：'), value: replay.command }),
+            replay.bodyRequired ? h('p', { style: S.notice }, t('这是写请求：审计不记录请求体（可能含密钥或评论正文），所以命令里用 @body.json 代替。')) : null,
+          )
+          : null,
       )
     }
 
@@ -344,12 +576,672 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /* ---- command palette (F-01) ------------------------------------------
+     * The rows come from `POST /api/commands`, which generates them from the
+     * tool definitions the host registered. There is deliberately no command
+     * list in this file: a second list would drift, and the drift would show as
+     * a palette entry whose tool no longer exists.
+     *
+     * A click cannot execute a tool — the panel is not the agent — so picking a
+     * row opens the page that shows that tool's data and prints the call the
+     * agent would write. Saying that plainly beats a button that looks like it
+     * runs something.
+     */
+    const PALETTE_SCOPE_LABEL = { issues: 'issues', repositories: '仓库', commits: '提交', users: '用户' }
+
+    function paletteHit(item, scope) {
+      if (scope === 'issues') return `${item.repo}${item.number ? `#${item.number}` : ''} · ${item.title}${item.pull ? ' · PR' : ''}`
+      if (scope === 'repositories') return `${item.fullName}${item.description ? ` · ${item.description}` : ''}`
+      if (scope === 'commits') return `${item.repo}@${String(item.sha || '').slice(0, 7)} · ${item.subject}`
+      return `${item.login}${item.type ? ` · ${item.type}` : ''}`
+    }
+
+    function Palette({ api, onClose, onPick, intent }) {
+      const [query, setQuery] = useState('')
+      const [commands, setCommands] = useState(null)
+      const [scopes, setScopes] = useState([])
+      const [scope, setScope] = useState('')
+      const [cursor, setCursor] = useState(0)
+      const [hits, setHits] = useState(null)
+      const [hitsBusy, setHitsBusy] = useState(false)
+
+      useEffect(() => {
+        let alive = true
+        api('commands', {})
+          .then((data) => {
+            if (!alive || !data) return
+            setCommands(Array.isArray(data.commands) ? data.commands : [])
+            setScopes(Array.isArray(data.scopes) ? data.scopes : [])
+            setScope((current) => current || (Array.isArray(data.scopes) && data.scopes[0]) || '')
+          })
+          .catch(() => {
+            if (alive) setCommands([])
+          })
+        return () => {
+          alive = false
+        }
+      }, [api])
+
+      // Same substring rule as lib/commands.mjs filterCommands, repeated here so
+      // typing does not need a round trip. The entries themselves are not.
+      const shown = useMemo(() => {
+        const list = Array.isArray(commands) ? commands : []
+        const tokens = query.toLowerCase().split(/\s+/).filter(Boolean)
+        const matched = tokens.length
+          ? list.filter((entry) => {
+            const hay = [entry.id, entry.title, entry.summary].concat(entry.keywords || []).join(' ').toLowerCase()
+            return tokens.every((token) => hay.includes(token))
+          })
+          : list
+        return matched.slice(0, 40)
+      }, [commands, query])
+
+      useEffect(() => setCursor(0), [query])
+
+      // Search only runs once the query is a question (two characters), and it is
+      // debounced: the four endpoints share a 30-requests-a-minute budget.
+      useEffect(() => {
+        const text = query.trim()
+        if (text.length < 2 || !scope) {
+          setHits(null)
+          return undefined
+        }
+        let alive = true
+        const timer = setTimeout(() => {
+          setHitsBusy(true)
+          api('search', { scope, q: text, limit: 10 })
+            .then((data) => {
+              if (alive) setHits(data)
+            })
+            .catch((failure) => {
+              if (alive) setHits({ error: failure instanceof Error ? failure.message : String(failure), items: [] })
+            })
+            .finally(() => {
+              if (alive) setHitsBusy(false)
+            })
+        }, 350)
+        return () => {
+          alive = false
+          clearTimeout(timer)
+        }
+      }, [api, query, scope])
+
+      const pick = (entry) => {
+        if (!entry) return
+        onPick(entry)
+        onClose()
+      }
+
+      const onKeyDown = (event) => {
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          onClose()
+        } else if (event.key === 'ArrowDown') {
+          event.preventDefault()
+          setCursor((value) => Math.min(shown.length - 1, value + 1))
+        } else if (event.key === 'ArrowUp') {
+          event.preventDefault()
+          setCursor((value) => Math.max(0, value - 1))
+        } else if (event.key === 'Enter') {
+          event.preventDefault()
+          pick(shown[cursor])
+        }
+      }
+
+      const hitItems = hits && Array.isArray(hits.items) ? hits.items : []
+
+      return h('div', {
+        style: { position: 'fixed', inset: 0, zIndex: 60, background: 'rgba(0,0,0,0.35)', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', paddingTop: '10vh' },
+        onMouseDown: onClose,
+      },
+        h('div', {
+          style: { width: 'min(620px, 92vw)', maxHeight: '70vh', overflow: 'auto', background: 'var(--dsw-alias-bg-layer-1)', border: '1px solid var(--dsw-alias-border-l2)', borderRadius: 12, boxShadow: '0 18px 50px rgba(0,0,0,0.35)', padding: 12 },
+          onMouseDown: (event) => event.stopPropagation(),
+        },
+          h('input', {
+            style: S.input,
+            autoFocus: true,
+            value: query,
+            placeholder: intent === 'search'
+              ? t('搜索 issues / 仓库 / 提交 / 用户：先输入两个字')
+              : intent === 'command'
+                ? t('输入命令名，例如 status、publish、audit')
+                : t('输入命令，或搜索：issues / 仓库 / 提交 / 用户'),
+            onChange: (event) => setQuery(event.target.value),
+            onKeyDown,
+          }),
+          h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', margin: '8px 0 4px' } },
+            scopes.map((key) =>
+              h('button', {
+                key,
+                style: { ...S.button, padding: '1px 9px', fontSize: 11, ...(scope === key ? { borderColor: 'var(--dsw-alias-brand-primary)', color: 'var(--dsw-alias-brand-primary)' } : {}) },
+                onClick: () => setScope(key),
+              }, PALETTE_SCOPE_LABEL[key] || key)),
+            h('span', { style: { ...S.meta, marginLeft: 'auto' } }, t('按 Esc 关闭')),
+          ),
+          commands === null
+            ? h('p', { style: S.notice }, t('读取命令中…'))
+            : shown.length
+              ? shown.map((entry, index) =>
+                h('div', {
+                  key: entry.id,
+                  style: { ...S.row, cursor: 'pointer', ...(index === cursor ? { background: 'var(--dsw-alias-bg-layer-2)' } : {}), flexDirection: 'column', alignItems: 'flex-start', gap: 2 },
+                  onMouseEnter: () => setCursor(index),
+                  onClick: () => pick(entry),
+                },
+                  h('div', { style: { display: 'flex', gap: 8, width: '100%', alignItems: 'baseline' } },
+                    h('span', { style: { ...S.name, fontWeight: index === cursor ? 600 : 400 } }, entry.title),
+                    h('span', { style: S.meta }, entry.group),
+                  ),
+                  h('div', { style: { ...S.meta, overflowWrap: 'anywhere', whiteSpace: 'normal' } }, entry.invocation || entry.tool),
+                  entry.summary ? h('div', { style: { ...S.meta, opacity: 0.8, whiteSpace: 'normal', lineHeight: 1.5 } }, entry.summary) : null,
+                ))
+              : h('p', { style: S.notice }, query ? t('没有匹配的命令') : t('没有匹配的命令')),
+          query.trim().length >= 2
+            ? h('div', { style: { marginTop: 10, borderTop: '1px solid var(--dsw-alias-border-l1)', paddingTop: 8 } },
+              h('div', { style: { ...S.meta, marginBottom: 4 } },
+                hitsBusy ? t('搜索中…') : hits && !hits.error ? tf(t('{0} 个结果（共 {1} 个）'), hitItems.length, hits.total) : '',
+              ),
+              hits && hits.error ? h('div', { style: S.warn }, hits.error) : null,
+              hitItems.map((item, index) =>
+                h('div', { key: `${index}-${item.htmlUrl || item.login || item.fullName || item.sha}`, style: { ...S.row, gap: 6 } },
+                  h('span', { style: { ...S.name, whiteSpace: 'normal', overflowWrap: 'anywhere', fontSize: 12 } }, paletteHit(item, hits.scope)),
+                  item.htmlUrl
+                    ? h('a', { href: item.htmlUrl, target: '_blank', rel: 'noreferrer', style: { ...S.meta, color: 'var(--dsw-alias-brand-primary)' } }, t('打开'))
+                    : null,
+                )),
+              hits && !hitsBusy && !hits.error && !hitItems.length ? h('p', { style: S.notice }, t('没有匹配的结果')) : null,
+            )
+            : null,
+          h('p', { style: { ...S.notice, marginBottom: 0 } }, t('面板不能直接调用 Agent 工具：选中命令会打开对应页面，并给出 Agent 里的写法。')),
+        ),
+      )
+    }
+
+    /* ---- branches, tags and the repository record (F-03 / F-04) ----------
+     * One page, three questions: what refs exist, what the branch rules require,
+     * and what the repository record says. Every write here needs `confirm: true`
+     * and the route refuses without it, exactly like the tool body — the panel is
+     * a second front door to the same gate, not a bypass.
+     *
+     * The create card is the one place that must not pretend: an App installation
+     * token cannot call POST /user/repos at all, so when the connection is an App
+     * the card is **static text plus a link to the connection settings**. A greyed
+     * button with a tooltip would suggest one missing permission, and the gap is
+     * structural — the permission does not exist.
+     */
+    function RepoGit({ api, repo, onOpenConnection }) {
+      const [data, setData] = useState(null)
+      const [error, setError] = useState('')
+      const [note, setNote] = useState('')
+      const [busy, setBusy] = useState('')
+      const [protection, setProtection] = useState(null)
+      const [branchDraft, setBranchDraft] = useState('')
+      const [fromDraft, setFromDraft] = useState('')
+      const [tagDraft, setTagDraft] = useState('')
+      const [rename, setRename] = useState('')
+      const [visibility, setVisibility] = useState('')
+      const [createName, setCreateName] = useState('')
+      const [createPrivate, setCreatePrivate] = useState(true)
+      const [confirmDelete, setConfirmDelete] = useState(false)
+      const owner = String(repo || '').split('/')[0] || ''
+      const name = String(repo || '').split('/')[1] || ''
+
+      const load = useCallback(async () => {
+        if (!owner || !name) return
+        setBusy('load')
+        setError('')
+        try {
+          const result = await api('git', { owner, name, limit: 50 })
+          setData(result)
+          setRename(result.record.name)
+          setVisibility(result.record.visibility)
+        } catch (failure) {
+          setError(failure instanceof Error ? failure.message : String(failure))
+        } finally {
+          setBusy('')
+        }
+      }, [api, owner, name])
+
+      useEffect(() => {
+        void load()
+      }, [load])
+
+      const act = async (label, route, body, done) => {
+        setBusy(label)
+        setError('')
+        setNote('')
+        try {
+          await api(route, body)
+          setNote(done || '')
+          await load()
+          return true
+        } catch (failure) {
+          setError(failure instanceof Error ? failure.message : String(failure))
+          return false
+        } finally {
+          setBusy('')
+        }
+      }
+
+      if (!owner || !name) return h('p', { style: S.notice }, t('先选一个仓库'))
+
+      const record = data ? data.record : null
+      const creation = data ? data.creation : null
+      const branches = data && Array.isArray(data.branches) ? data.branches : []
+      const tags = data && Array.isArray(data.tags) ? data.tags : []
+
+      return h('div', null,
+        error ? h('div', { style: S.error }, error) : null,
+        note ? h('p', { style: S.notice }, note) : null,
+        h('div', { style: S.card },
+          h('div', { style: { ...S.line, justifyContent: 'space-between' } },
+            h('strong', { style: { fontSize: 13 } }, repo),
+            h('div', { style: { display: 'flex', gap: 6 } },
+              record ? h('span', { style: S.badge(!record.archived) }, record.archived ? t('已归档') : record.visibility) : null,
+              h('button', { style: S.button, disabled: busy === 'load', onClick: load }, busy === 'load' ? t('读取中…') : t('刷新')),
+            ),
+          ),
+          record
+            ? h('div', null,
+              h('div', { style: S.line }, h('span', { style: S.label }, t('默认分支')), h('span', { style: S.value }, record.defaultBranch)),
+              h('div', { style: S.line }, h('span', { style: S.label }, t('可见性')), h('span', { style: S.value }, record.visibility)),
+            )
+            : h('p', { style: S.notice }, t('读取中…')),
+        ),
+
+        // F-03: the gap, stated as a fact.
+        data && creation && !creation.allowed
+          ? h('div', { style: S.card },
+            h('strong', { style: { fontSize: 13 } }, t('创建个人仓库：需要 PAT')),
+            h('p', { style: S.warn }, creation.reason),
+            h('p', { style: S.notice }, creation.remedy),
+            h('div', { style: { display: 'flex', gap: 6, marginTop: 4 } },
+              h('button', { style: S.primary, onClick: onOpenConnection }, t('去连接方式设置')),
+              // The tool still answers honestly when called with an App connection,
+              // so the working path is one click away.
+              h('a', { href: 'https://github.com/new', target: '_blank', rel: 'noreferrer', style: { ...S.button, textDecoration: 'none', alignSelf: 'center' } }, t('在 GitHub 上新建')),
+            ),
+          )
+          : data
+            ? h('div', { style: S.card },
+              h('strong', { style: { fontSize: 13 } }, t('创建个人仓库')),
+              h('p', { style: S.notice }, tf(t('当前连接是 {0}，可以创建个人仓库；创建后会出现在 App 的可见列表里之前，先在 GitHub 上安装 App。'), creation ? creation.kind : '')),
+              h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+                h('input', { style: { ...S.input, flex: 1, minWidth: 140 }, value: createName, placeholder: t('仓库名'), onChange: (event) => setCreateName(event.target.value) }),
+                h('label', { style: { ...S.meta, display: 'flex', gap: 4, alignItems: 'center' } },
+                  h('input', { type: 'checkbox', checked: createPrivate, onChange: (event) => setCreatePrivate(event.target.checked) }),
+                  t('私有'),
+                ),
+                h('button', {
+                  style: S.primary,
+                  disabled: busy === 'create',
+                  onClick: () => act('create', 'repo/create', { name: createName.trim(), private: createPrivate, confirm: true }, t('仓库已创建')),
+                }, busy === 'create' ? t('创建中…') : t('创建')),
+              ),
+            )
+            : null,
+
+        h('div', { style: S.card },
+          h('strong', { style: { fontSize: 13 } }, tf(t('分支（{0}）'), String(branches.length))),
+          h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', margin: '6px 0' } },
+            h('input', { style: { ...S.input, flex: 1, minWidth: 120 }, value: branchDraft, placeholder: t('新分支名'), onChange: (event) => setBranchDraft(event.target.value) }),
+            h('input', { style: { ...S.input, flex: 1, minWidth: 120 }, value: fromDraft, placeholder: t('从哪个分支（默认分支留空）'), onChange: (event) => setFromDraft(event.target.value) }),
+            h('button', {
+              style: S.button,
+              disabled: busy === 'branch-create',
+              onClick: () => act('branch-create', 'git/branch/create', { owner, name, branch: branchDraft.trim(), from: fromDraft.trim() }, t('分支已创建')),
+            }, busy === 'branch-create' ? t('创建中…') : t('创建分支')),
+          ),
+          branches.map((item) =>
+            h('div', { key: item.name, style: { ...S.row, gap: 6 } },
+              h('span', { style: S.name }, item.name),
+              item.name === (record && record.defaultBranch) ? h('span', { style: S.badge(true) }, t('默认')) : null,
+              item.protected ? h('span', { style: S.badge(false) }, t('受保护')) : null,
+              h('button', {
+                style: { ...S.button, padding: '1px 8px', fontSize: 11 },
+                disabled: busy === 'protection',
+                onClick: async () => {
+                  setBusy('protection')
+                  setError('')
+                  try {
+                    setProtection(await api('git/protection', { owner, name, branch: item.name }))
+                  } catch (failure) {
+                    setError(failure instanceof Error ? failure.message : String(failure))
+                  } finally {
+                    setBusy('')
+                  }
+                },
+              }, t('保护详情')),
+              item.name === (record && record.defaultBranch)
+                ? null
+                : h('button', {
+                  style: { ...S.button, padding: '1px 8px', fontSize: 11 },
+                  disabled: busy === 'default-branch',
+                  onClick: () => act('default-branch', 'git/default-branch', { owner, name, branch: item.name, confirm: true }, t('默认分支已切换')),
+                }, t('设为默认')),
+              item.name === (record && record.defaultBranch)
+                ? null
+                : h('button', {
+                  style: { ...S.danger, padding: '1px 8px', fontSize: 11 },
+                  disabled: busy === 'branch-delete',
+                  onClick: () => act('branch-delete', 'git/branch/delete', { owner, name, branch: item.name, confirm: true }, t('分支已删除（提交仍在，可按 sha 找回）')),
+                }, t('删除')),
+            ),
+          ),
+          protection
+            ? h('p', { style: S.notice },
+              protection.protected === true
+                ? tf(t('{0} 的保护：必需评审 {1} 人，必需检查 {2}，管理员也受限：{3}'),
+                  protection.branch,
+                  String(protection.requiredReviews === null ? '—' : protection.requiredReviews),
+                  (protection.requiredChecks || []).join(', ') || '—',
+                  protection.enforceAdmins ? t('是') : t('否'))
+                : protection.protected === false
+                  ? tf(t('{0} 没有保护规则'), protection.branch)
+                  : tf(t('读不到 {0} 的保护规则：{1}'), protection.branch, protection.error || ''),
+            )
+            : null,
+        ),
+
+        h('div', { style: S.card },
+          h('strong', { style: { fontSize: 13 } }, tf(t('标签（{0}）'), String(tags.length))),
+          h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', margin: '6px 0' } },
+            h('input', { style: { ...S.input, flex: 1, minWidth: 120 }, value: tagDraft, placeholder: t('新标签名，例如 v1.0.1'), onChange: (event) => setTagDraft(event.target.value) }),
+            h('button', {
+              style: S.button,
+              disabled: busy === 'tag-create',
+              onClick: () => act('tag-create', 'git/tag/create', { owner, name, tag: tagDraft.trim() }, t('标签已创建')),
+            }, busy === 'tag-create' ? t('创建中…') : t('创建标签')),
+          ),
+          tags.length
+            ? tags.map((item) =>
+              h('div', { key: item.name, style: { ...S.row, gap: 6 } },
+                h('span', { style: S.name }, item.name),
+                h('span', { style: S.meta }, String(item.sha || '').slice(0, 7)),
+                h('button', {
+                  style: { ...S.danger, padding: '1px 8px', fontSize: 11 },
+                  disabled: busy === 'tag-delete',
+                  onClick: () => act('tag-delete', 'git/tag/delete', { owner, name, tag: item.name, confirm: true }, t('标签已删除')),
+                }, t('删除')),
+              ),
+            )
+            : h('p', { style: S.notice }, t('没有标签')),
+        ),
+
+        h('div', { style: S.card },
+          h('strong', { style: { fontSize: 13 } }, t('仓库设置')),
+          h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', margin: '6px 0' } },
+            h('input', { style: { ...S.input, flex: 1, minWidth: 120 }, value: rename, placeholder: t('新仓库名'), onChange: (event) => setRename(event.target.value) }),
+            h('input', { style: { ...S.input, flex: 1, minWidth: 120 }, value: visibility, placeholder: t('public / private / internal'), onChange: (event) => setVisibility(event.target.value) }),
+            h('button', {
+              style: S.button,
+              disabled: busy === 'update',
+              onClick: async () => {
+                const patch = { owner, name, confirm: true }
+                if (rename && rename !== name) patch.newName = rename
+                if (visibility && visibility !== (record && record.visibility)) patch.visibility = visibility
+                const ok = await act('update', 'repo/update', patch, t('仓库设置已更新'))
+                // A rename moves the repository, so the page has to follow it.
+                if (ok && patch.newName) setNote(tf(t('仓库已改名为 {0}，重新选一次仓库即可继续'), patch.newName))
+              },
+            }, busy === 'update' ? t('保存中…') : t('保存改名 / 可见性')),
+            record
+              ? h('button', {
+                style: S.button,
+                disabled: busy === 'update',
+                onClick: () => act('update', 'repo/update', { owner, name, archived: !record.archived, confirm: true }, record.archived ? t('已取消归档') : t('已归档')),
+              }, record.archived ? t('取消归档') : t('归档'))
+              : null,
+          ),
+          h('p', { style: S.notice }, t('归档把仓库变成只读并隐藏它的写入入口；取消归档是同一句话的反向操作，所以只要求一次确认。')),
+          confirmDelete
+            ? h('div', null,
+              h('p', { style: S.warn }, tf(t('删除 {0} 会移除仓库、issue、PR 与所有分支引用；本面板和插件都没有撤销。'), repo)),
+              h('div', { style: { display: 'flex', gap: 8 } },
+                h('button', {
+                  style: S.danger,
+                  disabled: busy === 'delete',
+                  onClick: () => act('delete', 'repo/delete', { owner, name, confirm: true }, t('仓库已删除')),
+                }, busy === 'delete' ? t('删除中…') : t('确认删除仓库')),
+                h('button', { style: S.button, onClick: () => setConfirmDelete(false) }, t('取消')),
+              ),
+            )
+            : h('button', { style: S.danger, onClick: () => setConfirmDelete(true) }, t('删除仓库…')),
+        ),
+      )
+    }
+
+    /* F-09b: one repository's working tree, read from `.git/` on this machine.
+     *
+     * Three groups — staged / not staged / untracked — and one file at a time as
+     * two columns, left old and right new, with line numbers. The rows come from
+     * lib/git-diff.mjs already aligned, so the panel renders two columns instead
+     * of parsing a unified patch it did not write.
+     *
+     * The one rule this view must not break: **`checked: false` is not "clean".**
+     * When the host has no working directory, the directory has no `.git`, or the
+     * repository is bare, the answer is "this directory was never compared" — and
+     * that has to be said in words. A greyed-out button with a tooltip would read
+     * as "one permission missing" instead of "nobody looked", which is the exact
+     * confusion the dirty gate was built to avoid (0007 §4.2).
+     */
+    function localReasonLabel(reason) {
+      if (reason === 'no-root') return t('宿主没有给出工作目录，绑定里也没有填')
+      if (reason === 'no-git') return t('这个目录里没有 .git')
+      if (reason === 'bare') return t('这是个裸仓库，没有工作树可比')
+      return reason || t('未知')
+    }
+
+    function localStatusLabel(status) {
+      return { added: t('新增'), modified: t('已改动'), deleted: t('已删除'), untracked: t('未跟踪') }[status] || status
+    }
+
+    /** The left/right column titles depend on which two copies were compared. */
+    function localSideLabels(group) {
+      // 'HEAD' is a git name, not a word: it stays untranslated on purpose.
+      if (group === 'staged') return ['HEAD', t('索引')]
+      if (group === 'changes') return [t('索引'), t('工作区')]
+      return [t('（不存在）'), t('工作区')]
+    }
+
+    function DiffCell({ side, tone }) {
+      const background = tone === 'del' ? 'rgba(214,80,80,0.12)' : tone === 'add' ? 'rgba(60,160,110,0.14)' : 'transparent'
+      return h(
+        'td',
+        { style: { padding: '0 6px', verticalAlign: 'top', background, width: '50%', borderRight: '1px solid var(--dsw-alias-border-l1)' } },
+        h('span', { style: { color: 'var(--dsw-alias-label-secondary)', userSelect: 'none', marginRight: 6, display: 'inline-block', minWidth: 26, textAlign: 'right' } },
+          side ? String(side.line) : ''),
+        h('span', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, side ? side.text : ''),
+      )
+    }
+
+    function SideBySide({ diff }) {
+      return h('div', { style: { ...S.card, padding: 0, overflow: 'auto', maxHeight: 480 } },
+        h('table', { style: { width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed', fontFamily: 'ui-monospace, Consolas, monospace', fontSize: 12, lineHeight: 1.55 } },
+          h('tbody', null, diff.rows.map((row, index) =>
+            h('tr', { key: index },
+              h(DiffCell, { side: row.left, tone: row.type === 'del' ? 'del' : '' }),
+              h(DiffCell, { side: row.right, tone: row.type === 'add' ? 'add' : '' }),
+            ),
+          )),
+        ),
+      )
+    }
+
+    function RepoLocal({ api }) {
+      const [data, setData] = useState(null)
+      const [error, setError] = useState('')
+      const [busy, setBusy] = useState('')
+      const [picked, setPicked] = useState(null)
+      const [file, setFile] = useState(null)
+
+      const load = useCallback(async () => {
+        if (!api) return
+        setBusy('load')
+        setError('')
+        try {
+          setData(await api('local', { what: 'status' }))
+        } catch (failure) {
+          setError(failure instanceof Error ? failure.message : String(failure))
+          setData(null)
+        } finally {
+          setBusy('')
+        }
+      }, [api])
+
+      useEffect(() => {
+        void load()
+      }, [load])
+
+      const openFile = async (group, path) => {
+        setPicked({ group, path })
+        setFile(null)
+        setBusy('diff')
+        setError('')
+        try {
+          setFile(await api('local', { what: 'diff', group, path }))
+        } catch (failure) {
+          setError(failure instanceof Error ? failure.message : String(failure))
+        } finally {
+          setBusy('')
+        }
+      }
+
+      const groups = data && data.groups ? data.groups : { staged: [], changes: [], untracked: [] }
+      const list = [
+        ['staged', tf(t('已暂存（{0}）'), String((groups.staged || []).length)), groups.staged || []],
+        ['changes', tf(t('未暂存（{0}）'), String((groups.changes || []).length)), groups.changes || []],
+        ['untracked', tf(t('未跟踪（{0}）'), String((groups.untracked || []).length)), groups.untracked || []],
+      ]
+      const sideLabels = picked ? localSideLabels(picked.group) : ['', '']
+
+      return h('div', null,
+        error ? h('div', { style: S.error }, error) : null,
+        h('div', { style: S.card },
+          h('div', { style: { ...S.line, justifyContent: 'space-between' } },
+            h('strong', { style: { fontSize: 13 } }, t('本地改动')),
+            h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+              data
+                ? h('span', { style: S.badge(Boolean(data.checked)) }, data.checked ? t('已校验') : t('未校验'))
+                : null,
+              h('button', { style: S.button, disabled: busy === 'load', onClick: load }, busy === 'load' ? t('读取中…') : t('刷新')),
+            ),
+          ),
+          data && data.root
+            ? h('div', { style: S.line },
+              h('span', { style: S.label }, t('目录')),
+              h('span', { style: S.value }, maskPath(data.root)))
+            : null,
+          h('p', { style: S.notice }, t('这一页读的是「当前仓库」绑定的目录（没绑定时用宿主默认工作目录），与文件页里选中的仓库无关。')),
+          // The distinction the whole gate rests on, spelled out rather than implied.
+          data === null
+            ? h('p', { style: S.notice }, t('读取中…'))
+            : data.checked === true
+              ? h('p', { style: S.notice }, t('已读过这个目录的 .git/：下面三组就是它现在的状态。'))
+              : h('p', { style: S.warn },
+                tf(t('这个目录没有做工作区校验（{0}）：{1}'), data.reason || t('未知'), localReasonLabel(data.reason)),
+                h('br'),
+                t('未校验不等于干净：这一页没有读过工作树，别把它当成「检查过，没问题」。')),
+          data && data.present
+            ? h('div', null,
+              h('div', { style: S.line },
+                h('span', { style: S.label }, t('分支')),
+                h('span', { style: S.value },
+                  data.head.detached ? t('HEAD 不在任何分支上（detached）') : data.head.branch || t('未知'),
+                  h('span', { style: S.meta }, ` · ${String(data.head.sha || '').slice(0, 7)}`)),
+              ),
+              h('div', { style: S.line },
+                h('span', { style: S.label }, t('领先 / 落后')),
+                h('span', { style: S.value },
+                  data.ahead === null || data.behind === null
+                    ? t('未知（没有远端跟踪分支，或提交图太深）')
+                    : tf(t('领先 {0} · 落后 {1}'), String(data.ahead), String(data.behind)))),
+              data.operations && data.operations.length
+                ? h('p', { style: S.warn }, tf(t('进行中：{0}'), data.operations.map((item) => item.name).join(', ')))
+                : null,
+              data.lock ? h('p', { style: S.warn }, t('index.lock 存在：可能有另一个 git 进程正在写索引')) : null,
+              data.skipped && data.skipped.length
+                ? h('p', { style: S.notice }, tf(t('已跳过（子模块 / skip-worktree）：{0}'), data.skipped.map((item) => item.path).join(', ')))
+                : null,
+            )
+            : null,
+        ),
+
+        // Only a *checked* answer has groups to show. A bare repository answers
+        // `present: true, checked: false` with three empty lists because there is
+        // no worktree to walk — rendering those would print "没有改动" three times
+        // directly under "未校验不等于干净", which is the one thing this page may
+        // not do: present "nothing was checked" as "checked, nothing there".
+        data && data.present && data.checked === true
+          ? h('div', null, list.map(([key, title, items]) =>
+            h('div', { key, style: S.card },
+              h('strong', { style: { fontSize: 13 } }, title),
+              items.length
+                ? items.map((item) =>
+                  h('div', {
+                    key: `${key}:${item.path}`,
+                    style: {
+                      ...S.row,
+                      cursor: 'pointer',
+                      background: picked && picked.path === item.path && picked.group === key ? 'var(--dsw-alias-bg-layer-2)' : 'transparent',
+                    },
+                    onClick: () => openFile(key, item.path),
+                  },
+                    h('span', { style: S.name }, item.path),
+                    h('span', { style: S.meta }, localStatusLabel(item.status)),
+                  ),
+                )
+                : h('p', { style: S.notice }, t('没有改动')),
+            ),
+          ))
+          : null,
+
+        picked
+          ? h('div', { style: S.card },
+            h('div', { style: { ...S.line, justifyContent: 'space-between' } },
+              h('strong', { style: { fontSize: 13 } }, picked.path),
+              h('span', { style: S.meta }, busy === 'diff' ? t('读取 diff 中…') : tf(t('左：{0} · 右：{1}'), sideLabels[0], sideLabels[1])),
+            ),
+            file && file.missing
+              ? h('p', { style: S.warn }, t('这个文件不在刚才读到的那一组里，可能已经被改动，刷新再看。'))
+              : file && file.diff
+                ? file.diff.binary
+                  ? h('p', { style: S.notice }, t('二进制文件，不做行比对'))
+                  : file.diff.tooLarge
+                    ? h('p', { style: S.warn },
+                      file.diff.reason === 'edits'
+                        ? tf(t('差异过多未逐行比对：超过 {0} 处改动'), String(file.diff.limit))
+                        : file.diff.reason === 'lines'
+                          ? tf(t('文件过大未比对：{0} 行，上限 {1}'), String(file.diff.lines), String(file.diff.limit))
+                          : tf(t('文件过大未比对：{0} 字节，上限 {1}'), String(file.diff.bytes), String(file.diff.limit)),
+                      h('br'),
+                      t('未比对不等于相同：这一页没有比较内容。'))
+                    : h('div', null,
+                      h('p', { style: S.notice }, tf(t('新增 {0} 行 · 删除 {1} 行'), String(file.diff.counts.add), String(file.diff.counts.del))),
+                      file.diff.identical
+                        ? h('p', { style: S.notice }, t('两侧内容相同'))
+                        : h(SideBySide, { diff: file.diff }),
+                    )
+                : h('p', { style: S.notice }, t('读取 diff 中…')),
+          )
+          : h('p', { style: S.notice }, t('点一个文件看并排 diff')),
+      )
+    }
+
     function Console() {
       useLocale()
-      const bridge = useBridge()
-      const api = useMemo(() => (bridge ? makeApi(bridge) : null), [bridge])
-      const [tab, setTab] = useState('status')
-      // The host can ask for a tab (documentation screenshots); a user click wins
+      const bridgeReady = useBridge()
+      const api = useMemo(() => (bridgeReady ? makeApi() : null), [bridgeReady])
+      const [view, setView] = useState('overview')
+      const [sub, setSub] = useState('conn')
+      // Declared here, above the auto-load effect that lists it as a dependency:
+      // `repoRef()` needs `status` (the installation account) to name a repository,
+      // so a tab switched before the first status answer must load once it arrives —
+      // and a dependency array is evaluated when the hook is called, which puts a
+      // later `const` in its temporal dead zone (the 41→18 lesson at line 1271).
+      const [status, setStatus] = useState(null)
+      // The host can ask for a view (documentation screenshots); a user click wins
       // because we only react when the nonce changes.
       const uiNonce = useRef(0)
       useEffect(() => {
@@ -362,7 +1254,15 @@ window.__ModuleLoader__.load({
               if (state.privacy === true) setPrivacy(true)
               if (state.nonce && state.nonce !== uiNonce.current) {
                 uiNonce.current = state.nonce
-                if (state.tab) setTab(state.tab)
+                if (state.view) setView(state.view)
+                // An empty `sub` means "the tool asked for a view that has no
+                // sub-page"; fall back to the first settings page rather than
+                // leaving the previous one on screen.
+                if (typeof state.sub === 'string') setSub(state.sub || 'conn')
+                // F-12: the repository sub-page. The host window refuses synthetic
+                // input, so this is the only way a screenshot can show 讨论 (or any
+                // other tab) — the same reason `view` exists at all.
+                if (typeof state.tab === 'string' && state.tab) setRepoTab(state.tab)
               }
             })
             .catch(() => {})
@@ -374,21 +1274,36 @@ window.__ModuleLoader__.load({
           clearInterval(timer)
         }
       }, [api])
-      // Opening a tab loads its own data: a tab that arrives empty looks broken,
+      // V-03: the board used to be its own top-level view, which made it look like
+      // a second inbox. It is an Issue/PR overview of one repository, so it lives
+      // under the repositories view as a sub-page next to the file browser.
+      //
+      // Declared here, above its first use: the auto-load effect below lists it as
+      // a dependency, and a dependency array is evaluated *when the hook is called*.
+      // A `const` declared sixty lines further down is still in its temporal dead
+      // zone at that point, so `[view, sub, api, repoTab]` threw on every render —
+      // and no parse-only check can see a TDZ.
+      const [repoTab, setRepoTab] = useState('files')
+      // Opening a view loads its own data: a page that arrives empty looks broken,
       // and it is what makes host-driven screenshots meaningful.
       useEffect(() => {
         if (!api) return
         try {
-          if (tab === 'repos' && !reposLoaded) loadRepos()
-          else if (tab === 'inbox' && !inbox.issues) loadInbox()
-          else if (tab === 'board' && !boardData) loadBoard()
-          else if (tab === 'audit' && !audit) loadAudit('all')
-          else if (tab === 'market' && !readiness) checkReadiness()
+          if (view === 'repos' && !reposLoaded) loadRepos()
+          // The board is a sub-page of the repositories view (V-03), so it opens
+          // with that view rather than with a view of its own.
+          else if (view === 'repos' && repoTab === 'board' && !boardData) loadBoard()
+          else if (view === 'repos' && repoTab === 'discussions' && !discussionsData) loadDiscussions()
+          else if (view === 'inbox' && !inbox.issues) loadInbox()
+          else if (view === 'activity' && !activity) loadActivity()
+          else if (view === 'settings' && sub === 'audit' && !audit) loadAudit('all')
+          else if (view === 'settings' && sub === 'publish' && !readiness) checkReadiness()
+          else if (view === 'settings' && sub === 'approve' && !proposals) loadProposals()
         } catch {
           /* a failed auto-load must not break the panel */
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-      }, [tab, api])
+      }, [view, sub, api, repoTab, status])
 
       const revealRequested = useRef(false)
       useEffect(() => {
@@ -396,8 +1311,80 @@ window.__ModuleLoader__.load({
         revealRequested.current = true
         api('ui', {}).catch(() => {})
       }, [api])
-      const [status, setStatus] = useState(null)
       const { busy, error, setError, run, runSilent } = useAsync()
+      // F-01: the palette is a keyboard surface, not a tab — it opens over
+      // whatever page is showing and closes back to it.
+      const [palette, setPalette] = useState(false)
+      // F-16: the keyboard layer's own state. Declared before the handler below so
+      // the handler reads refs rather than a `const` that is still in its temporal
+      // dead zone — that TDZ is the failure that took the whole panel down once.
+      const [help, setHelp] = useState(false)
+      const [paletteIntent, setPaletteIntent] = useState('')
+      const [listCursor, setListCursor] = useState(0)
+      const cursorRef = useRef(0)
+      const keyboard = useRef({ pulls: [], openPull: null })
+      useEffect(() => {
+        cursorRef.current = listCursor
+      }, [listCursor])
+      useEffect(() => {
+        const onKeyDown = (event) => {
+          const key = String(event.key || '')
+          const lower = key.toLowerCase()
+          const inField = Boolean(event.target && /^(input|textarea|select)$/i.test(String(event.target.tagName || '')))
+          if ((event.metaKey || event.ctrlKey) && lower === 'k') {
+            event.preventDefault()
+            setPaletteIntent('')
+            setPalette(true)
+            return
+          }
+          if (lower === 'escape') {
+            setPalette(false)
+            setHelp(false)
+            return
+          }
+          // A shortcut must never eat a keystroke meant for a text field.
+          if (inField || event.metaKey || event.ctrlKey || event.altKey) return
+          if (key === '?') {
+            event.preventDefault()
+            setHelp(true)
+            return
+          }
+          if (key === ':') {
+            event.preventDefault()
+            setPaletteIntent('command')
+            setPalette(true)
+            return
+          }
+          if (key === '/') {
+            event.preventDefault()
+            setPaletteIntent('search')
+            setPalette(true)
+            return
+          }
+          const pulls = keyboard.current.pulls || []
+          if (lower === 'j' || lower === 'k') {
+            if (!pulls.length) return
+            event.preventDefault()
+            setListCursor((value) => Math.max(0, Math.min(pulls.length - 1, value + (lower === 'j' ? 1 : -1))))
+            return
+          }
+          if (key === 'Enter' && pulls.length && keyboard.current.openPull) {
+            event.preventDefault()
+            const entry = pulls[Math.max(0, Math.min(pulls.length - 1, cursorRef.current))]
+            if (entry) keyboard.current.openPull(entry.number)
+          }
+        }
+        window.addEventListener('keydown', onKeyDown)
+        return () => window.removeEventListener('keydown', onKeyDown)
+      }, [])
+      // Keeping the previous sub-page when the command has none is deliberate: a
+      // `gh_audit` command opened from settings → audit should not bounce the
+      // user back to 连接方式.
+      const pickCommand = useCallback((entry) => {
+        if (!entry || !entry.view) return
+        setView(entry.view)
+        if (entry.view === 'settings' && entry.sub) setSub(entry.sub)
+      }, [])
 
       const [repos, setRepos] = useState([])
       const [repoQuery, setRepoQuery] = useState('')
@@ -424,7 +1411,33 @@ window.__ModuleLoader__.load({
       const [selected, setSelected] = useState({})
       const [batchResult, setBatchResult] = useState(null)
       const [boardData, setBoardData] = useState(null)
+      // F-12: the forum, as its own sub-page of the repositories view. Reads only —
+      // posting, marking an answer and closing are tool calls, where the approval
+      // gate can see them; the panel deliberately offers no write that would bypass it.
+      const [discussionsData, setDiscussionsData] = useState(null)
+      // V-05: the activity view used to render the board's statistics, which is
+      // why the name kept misleading people. It now reads GitHub's repository
+      // event feed — a different question from the audit trail under settings.
+      const [activity, setActivity] = useState(null)
       const [privacy, setPrivacy] = useState(false)
+      // V-10: publishing moved under settings (V-06), so the first visit to
+      // settings says so once. Storage is read and written defensively — a
+      // blocked localStorage must cost the card, not the panel.
+      const [onboarded, setOnboarded] = useState(() => {
+        try {
+          return typeof window === 'undefined' || window.localStorage.getItem(ONBOARD_KEY) === '1'
+        } catch {
+          return true
+        }
+      })
+      const dismissOnboarding = useCallback(() => {
+        setOnboarded(true)
+        try {
+          window.localStorage.setItem(ONBOARD_KEY, '1')
+        } catch {
+          /* a blocked storage only means the card shows again next time */
+        }
+      }, [])
 
       const [publishDir, setPublishDir] = useState('')
       const [report, setReport] = useState(null)
@@ -455,6 +1468,48 @@ window.__ModuleLoader__.load({
       const [showAdvanced, setShowAdvanced] = useState(false)
       const [publishBranch, setPublishBranch] = useState('')
       const [publishNotes, setPublishNotes] = useState('')
+      const [proposals, setProposals] = useState(null)
+      // 0007: the bound repository comes back on gh_status, so the card reads the
+      // same snapshot the agent sees instead of asking a second route.
+      const workspace = status && status.workspace ? status.workspace : null
+      const [wsOwner, setWsOwner] = useState('')
+      const [wsName, setWsName] = useState('')
+      // F-09b: the directory the dirty gate reads. It has to be typed here because
+      // the host's `workingDirectory.defaultDirectory` is a property lib/compat.mjs
+      // does not declare (its surface is `get`), so a host that implements only what
+      // it declared leaves the gate with no root at all — `checked: false` forever.
+      const [wsRoot, setWsRoot] = useState('')
+      const [wsVerdict, setWsVerdict] = useState(null)
+      const [wsBusy, setWsBusy] = useState('')
+
+      const bindWorkspace = async () => {
+        setWsBusy('bind')
+        setWsVerdict(null)
+        try {
+          const bound = await api('workspace/bind', { owner: wsOwner, name: wsName, gitRoot: wsRoot.trim() })
+          setWsVerdict(bound)
+          setWsOwner('')
+          setWsName('')
+          setWsRoot('')
+          await refreshStatus()
+        } catch (failure) {
+          setError(failure instanceof Error ? failure.message : String(failure))
+        } finally {
+          setWsBusy('')
+        }
+      }
+
+      const clearWorkspace = async () => {
+        setWsBusy('clear')
+        try {
+          await api('workspace/clear', {})
+          await refreshStatus()
+        } catch (failure) {
+          setError(failure instanceof Error ? failure.message : String(failure))
+        } finally {
+          setWsBusy('')
+        }
+      }
 
       const refreshStatus = useCallback(async () => {
         if (!api) return
@@ -619,7 +1674,8 @@ window.__ModuleLoader__.load({
         if (!repoTargetEdited) setRepoTarget(item.suggestedRepo || item.name.replace(/^@[^/]+\//, ''))
         setProbeName(item.name)
         setReport(null)
-        setTab('publish')
+        setView('settings')
+        setSub('publish')
         void runPreflight(item.dir)
       }
 
@@ -778,6 +1834,20 @@ window.__ModuleLoader__.load({
           setBoardData(await api('board', ref))
         })
       }
+      const loadDiscussions = () => {
+        const ref = repoRef()
+        if (!ref) return
+        void run('discussions', async () => {
+          setDiscussionsData(await api('discussions', { what: 'list', ...ref, limit: 20 }))
+        })
+      }
+      const loadActivity = () => {
+        const ref = repoRef()
+        if (!ref) return
+        void run('activity', async () => {
+          setActivity(await api('events', { ...ref, limit: 40 }))
+        })
+      }
       const loadAudit = (filter) => {
         const mode = filter || auditFilter
         setAuditFilter(mode)
@@ -787,6 +1857,63 @@ window.__ModuleLoader__.load({
           if (mode === 'ok') args.ok = true
           setAudit(await api('audit', args))
         })
+      }
+
+      // The proposal queue is read with GET: POST on the same route *creates* a
+      // proposal, and a page that only wants to look must not queue anything.
+      const loadProposals = () => {
+        void run('proposals', async () => {
+          setProposals(await api('proposals', undefined, 'GET'))
+        })
+      }
+
+      const rejectProposal = (id) => {
+        void run('reject', async () => {
+          await api(`proposals/${id}/reject`, {})
+          await loadProposals()
+        })
+      }
+
+      // The nonce comes from the same panel read that listed the proposal
+      // (0004 §6.3 step 3), so approving here needs nothing the page does not
+      // already hold. A proposal whose nonce is gone — created before a restart,
+      // or already decided — has no approve button at all.
+      const approveProposal = (item) => {
+        void run('approve', async () => {
+          await api(`proposals/${item.id}/approve`, { nonce: item.nonce })
+          await loadProposals()
+        })
+      }
+
+      // 0004 §7: two calls on purpose. The first authorizes and returns a nonce
+      // bound to *this* undo; the second presents it. A page that only authorized
+      // never compensates anything.
+      const undoProposal = (item) => {
+        void run('undo', async () => {
+          const authorized = await api(`proposals/${item.id}/undo`, {})
+          await api(`proposals/${item.id}/undo`, { nonce: authorized.nonce })
+          await loadProposals()
+        })
+      }
+
+      /**
+       * 0004 §7.7: irreversibility is a permanent fact, not a temporary state, so it
+       * is static text. A greyed-out button would contradict the approval card the
+       * user just read and train them to believe an undo exists here.
+       */
+      const undoLine = (item) => {
+        const undo = item.undo || {}
+        if (!item.undoable) return t('远端不可逆：这个动作没有撤销通道。')
+        if (undo.unknown) return t('撤销结果未知，需人工确认：不会自动重发。')
+        if (undo.state === 'failed') return tf(t('撤销失败：{0}。要补救请重新发起一次。'), undo.error || '')
+        if (undo.state === 'undone') return t('已撤销。')
+        if (undo.state === 'blocked') return tf(t('撤销通道已关闭：{0}'), undo.error || '')
+        if (undo.state === 'authorized') return t('撤销已授权，请在 60 秒内确认。')
+        const by = Date.parse(String(item.undoBy || ''))
+        if (!Number.isFinite(by) || Date.now() >= by) {
+          return tf(t('撤销窗口已关闭（远端动作发生在 {0}）'), String(item.undoBy || '').replace('T', ' ').slice(11, 16))
+        }
+        return h('button', { style: S.danger, disabled: busy === 'undo', onClick: () => undoProposal(item) }, busy === 'undo' ? t('撤销中…') : t('撤销这个动作'))
       }
 
       const readAllNotifications = () => {
@@ -858,7 +1985,8 @@ window.__ModuleLoader__.load({
             branch: publishBranch.trim() || undefined,
             notes: publishNotes.trim() || undefined,
           })
-          setTab('publish')
+          setView('settings')
+          setSub('publish')
           for (let attempt = 0; attempt < 120; attempt++) {
             const next = await api('publish/job', { jobId: started.jobId })
             setJob(next)
@@ -1057,7 +2185,7 @@ window.__ModuleLoader__.load({
               const result = await api('auth/device/poll', { deviceCode: started.deviceCode })
               if (result.status === 'ok') {
                 setDevice(null)
-                setAuthMessage(t('授权完成，已切换为「App 用户授权」：通知与代码搜索现在可用'))
+                setAuthMessage(t('授权完成，已保存到设备码槽：通知与代码搜索现在可用'))
                 await refreshStatus()
                 return
               }
@@ -1118,14 +2246,78 @@ window.__ModuleLoader__.load({
       // row must not look like a missing value.
       const publishBranchLabel = status && status.publish ? status.publish.branch || t('默认分支') : ''
 
+      // V-07: the gate itself, not the "read-only" the status page derives — a
+      // connection without write capability also reads as read-only, and this
+      // switch must not pretend it can fix that. A deployment-declared gate is
+      // locked on, because the server refuses to undo it.
+      const gateOn = Boolean(status && status.auth && status.auth.readOnlyGate)
+      const gateLocked = Boolean(status && status.auth && status.auth.readOnlySource === 'config')
+      const toggleGate = () => {
+        void run('readonly', async () => {
+          await api('readonly', { enabled: !gateOn })
+          await refreshStatus()
+        })
+      }
+
+      // F-16: what j/k and Enter act on. A ref, because the key handler is
+      // registered once and must not be re-registered on every render (that would
+      // also drop the listener for a frame on every state change).
+      const pullItems = inbox.pulls && Array.isArray(inbox.pulls.items) ? inbox.pulls.items : []
+      keyboard.current = { pulls: pullItems, openPull }
+      const cursorOn = pullItems.length ? Math.max(0, Math.min(pullItems.length - 1, listCursor)) : -1
+
       return h('div', { style: S.inner },
         h('div', { style: S.header },
           h('div', null,
             h('h2', { style: S.title }, t('GitHub 控制台')),
-            h('div', { style: S.sub }, `v${status ? status.version : '0.1.0'} · ${badge}${status && status.repositoryCount !== null && status.repositoryCount !== undefined ? ` · ${status.repositoryCount} 个仓库` : ''}`),
+            h('div', { style: S.sub }, `v${status ? status.version : '—'} · ${badge}${status && status.repositoryCount !== null && status.repositoryCount !== undefined ? ` · ${status.repositoryCount} 个仓库` : ''}`),
           ),
-          h('span', { style: S.badge(Boolean(status && status.installation)) }, busy ? '处理中…' : status && status.installation ? '已连接' : t('未就绪')),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+            // F-10: the account switch belongs in the top bar, not three cards
+            // down the overview — with more than one installation everything on
+            // every page is "for this account", so the choice has to be visible
+            // from wherever the user notices it is wrong. One installation is
+            // not a choice, so the control stays away entirely.
+            status && Array.isArray(status.installations) && status.installations.length > 1
+              ? h('select', {
+                  style: { ...S.input, width: 'auto', padding: '3px 6px', fontSize: 12 },
+                  title: t('切换 installation：面板每一页都以当前账号为准'),
+                  value: status.installation ? String(status.installation.id) : '',
+                  onChange: (event) => run('select', async () => {
+                    await api('installations/select', { id: event.target.value })
+                    await refreshStatus()
+                  }),
+                }, status.installations.map((item) =>
+                  h('option', { key: item.id, value: String(item.id) }, `${item.account}${item.accountType ? ` · ${item.accountType}` : ''}`),
+                ))
+              : null,
+            h('button', {
+              style: { ...S.button, padding: '3px 10px', fontSize: 12 },
+              title: t('打开命令面板（⌘K / Ctrl+K）'),
+              onClick: () => setPalette(true),
+            }, t('命令')),
+            h('span', { style: S.badge(Boolean(status && status.installation)) }, busy ? '处理中…' : status && status.installation ? '已连接' : t('未就绪')),
+            // Always visible, because "can I stop this right now" is the one
+            // question the console must answer without a click.
+            h('button', {
+              style: gateOn ? { ...S.danger, padding: '3px 10px', fontSize: 12 } : { ...S.button, padding: '3px 10px', fontSize: 12 },
+              disabled: busy === 'readonly' || gateLocked,
+              title: gateLocked ? t('配置里把 readOnly 设成了 true，面板不能把它关掉') : t('只读闸门：关掉后写操作才允许'),
+              onClick: toggleGate,
+            }, gateOn ? t('只读闸门：开') : t('只读闸门：关')),
+          ),
         ),
+        // V-01: the health strip sits above the palette and above every view, so
+        // "am I about to hit a wall" is answered on the page the user is on.
+        h(HealthStrip, {
+          health: status && status.health,
+          onJump: (target) => {
+            setView(target.view)
+            if (target.sub) setSub(target.sub)
+          },
+        }),
+        palette ? h(Palette, { api, onClose: () => setPalette(false), onPick: pickCommand, intent: paletteIntent }) : null,
+        help ? h(ShortcutHelp, { onClose: () => setHelp(false) }) : null,
         error ? h('div', { style: S.error }, error) : null,
         installationStale
           ? h('div', { style: S.warn },
@@ -1179,7 +2371,11 @@ window.__ModuleLoader__.load({
               ),
             )
             : null,
-          (discovered ? discovered.items : []).slice(0, 8).map((item) =>
+          // A route's answer is somebody else's return value: `{}` is a legal
+          // shape for it, so the list is read as "an array, or nothing" instead of
+          // "whatever `.items` happens to be" — the same root as the TDZ crash, a
+          // read of a field that was never promised.
+          (discovered && Array.isArray(discovered.items) ? discovered.items : []).slice(0, 8).map((item) =>
             h('div', { key: item.dir, style: S.row },
               h('span', { style: S.name, title: privacy ? maskPath(item.dir) : item.dir }, privacy ? maskName(item.name || maskPath(item.dir)) : item.name || item.dir),
               h('span', { style: S.meta }, item.version || ''),
@@ -1195,42 +2391,141 @@ window.__ModuleLoader__.load({
           h('p', { style: S.notice }, t('扫描只读本地文件；体检会把包名发到 npm registry 查重，除此之外不上传任何内容，也不需要 GitHub 账号。')),
         ),
         h('div', { style: S.tabs, role: 'tablist' },
-          ['status', 'repos', 'inbox', 'publish', 'market', 'board', 'audit'].map((key) =>
-            h(Tab, { key, active: tab === key, onClick: () => { setTab(key); if (key === 'repos' && !reposLoaded) loadRepos() } },
-              { status: t('状态'), repos: t('仓库'), inbox: t('收件箱'), publish: t('发布'), market: t('市场'), board: t('看板'), audit: t('审计') }[key]),
+          ['overview', 'repos', 'inbox', 'activity', 'settings'].map((key) =>
+            h(Tab, { key, active: view === key, onClick: () => { setView(key); if (key === 'repos' && !reposLoaded) loadRepos() } },
+              { overview: t('总览'), repos: t('仓库'), inbox: t('收件箱'), activity: t('动态'), settings: t('设置') }[key]),
           ),
         ),
+        view === 'settings'
+          ? h('div', { style: S.tabs, role: 'tablist' },
+            ['conn', 'approve', 'publish', 'audit'].map((key) =>
+              h(Tab, { key, active: sub === key, onClick: () => setSub(key) },
+                { conn: t('连接方式'), approve: t('审批队列'), publish: t('发布与市场'), audit: t('审计') }[key]),
+            ),
+          )
+          : null,
+        // V-10: the first-run card for settings. Publishing used to be a top-level
+        // view and is now one page in here (V-06); a user who saw the old plugin
+        // will look for it in the tab row and find four pages that all look new.
+        view === 'settings' && !onboarded
+          ? h('div', { style: { ...S.card, borderColor: 'var(--dsw-alias-brand-primary)' } },
+            h('strong', { style: { fontSize: 13 } }, t('第一次进设置：三件事')),
+            h('p', { style: S.notice }, t('连接方式决定面板能做什么：App 有仓库写权限但读不到通知，PAT 能读通知、也能建个人仓库。')),
+            h('p', { style: S.notice }, t('发布与市场现在是设置里的一页，不再是主页面：发版、体检、npm 与市场索引都在「发布与市场」。')),
+            h('p', { style: S.notice }, t('审批队列放行由 Agent 排队的写操作；审计是排查用的写操作流水，两者不相邻。')),
+            h('div', { style: { display: 'flex', gap: 8, marginTop: 10 } },
+              h('button', { style: S.button, onClick: dismissOnboarding }, t('知道了')),
+              h('button', { style: S.button, onClick: () => { dismissOnboarding(); setSub('conn') } }, t('从连接方式开始')),
+            ),
+          )
+          : null,
 
-        tab === 'status'
+        view === 'settings' && sub === 'approve'
           ? h('div', null,
             h('div', { style: S.card },
-              h('div', { style: S.line }, h('span', { style: S.label }, 'GitHub App'), h('span', { style: S.value }, status && status.app ? `${status.app.name || '未命名'} · ID ${status.app.appId}` : t('尚未注册'))),
-              h('div', { style: S.line }, h('span', { style: S.label }, t('安装')), h('span', { style: S.value }, status && status.installation ? `${status.installation.account} (id ${status.installation.id})` : status && status.app ? 'App 已就绪，但还没安装到任何账号' : t('尚未注册'))),
-              status && status.app
-                ? h('div', { style: S.line }, h('span', { style: S.label }, t('令牌')), h('span', { style: S.value }, status.installationToken ? `有效至 ${new Date(status.installationToken.expiresAt).toLocaleTimeString()}` : t('尚未换取（首次调用时自动获取）')))
+              h('div', { style: { ...S.line, justifyContent: 'space-between' } },
+                h('strong', { style: { fontSize: 13 } }, t('审批队列')),
+                h('button', { style: { ...S.button, padding: '1px 8px', fontSize: 11 }, disabled: busy === 'proposals', onClick: loadProposals }, busy === 'proposals' ? t('读取中…') : t('刷新队列')),
+              ),
+              h('p', { style: S.notice }, t('破坏性动作先落成提案，人批准之后才会发往 GitHub。队列文件在本机，不上传。')),
+              h('p', { style: S.warn }, t('批准用创建提案时签发的 nonce，签发后只在本页有效一次；提案离开待批准状态后，nonce 立即失效。重启后未批的提案只能拒绝。')),
+            ),
+            proposals && proposals.items && proposals.items.length
+              ? proposals.items.map((item) =>
+                h('div', { key: item.id, style: S.card },
+                  h('div', { style: { ...S.line, justifyContent: 'space-between' } },
+                    h('strong', { style: { fontSize: 12 } }, `${item.tool}${item.action ? `#${item.action}` : ''}${item.op ? `:op=${item.op}` : ''}`),
+                    h('span', { style: S.badge(item.state === 'approved') }, item.state),
+                  ),
+                  h('p', { style: S.notice }, (item.intent && item.intent.displayReason) || (item.intent && item.intent.reason) || ''),
+                  h('p', { style: S.meta }, `${t('创建于')} ${String(item.createdAt || '').replace('T', ' ').slice(0, 19)} · ${t('过期于')} ${String(item.expiresAt || '').replace('T', ' ').slice(0, 19)}`),
+                  item.state === 'pending'
+                    ? h('div', { style: { display: 'flex', gap: 6, marginTop: 4 } },
+                      item.nonce
+                        ? h('button', { style: S.primary, disabled: busy === 'approve', onClick: () => approveProposal(item) }, busy === 'approve' ? t('批准中…') : t('批准这个提案'))
+                        : h('p', { style: S.warn }, t('这个提案的 nonce 已不在本页（例如重启之前创建），无法批准，只能拒绝。')),
+                      h('button', { style: S.danger, disabled: busy === 'reject', onClick: () => rejectProposal(item.id) }, t('拒绝这个提案')),
+                    )
+                    : null,
+                  // Only a `done` proposal has an undo question at all.
+                  item.state === 'done' ? h('p', { style: S.notice }, undoLine(item)) : null,
+                ),
+              )
+              : h('p', { style: S.notice }, proposals ? t('队列里没有提案') : t('点「刷新队列」读取本机的提案账本')),
+          )
+          : null,
+
+        view === 'settings' && sub === 'conn'
+          ? h('div', null,
+            h('div', { style: S.card },
+              h('div', { style: { ...S.line, justifyContent: 'space-between' } },
+                h('strong', { style: { fontSize: 13 } }, t('当前仓库')),
+                h('span', { style: S.badge(Boolean(workspace && workspace.owner)) },
+                  workspace && workspace.owner ? `${workspace.owner}/${workspace.name}` : t('未绑定')),
+              ),
+              h('p', { style: S.notice }, t('仓库类工具省略 owner 和 name 时默认打到这个仓库；只给其中一个会报错。绑定前会按下面填的目录校验有没有未提交改动；校验不到时会明说是哪一种，不会当成干净。')),
+              h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 } },
+                h('input', {
+                  style: { ...S.input, flex: 1, minWidth: 120 },
+                  value: wsOwner,
+                  placeholder: t('owner'),
+                  onChange: (event) => setWsOwner(event.target.value),
+                }),
+                h('input', {
+                  style: { ...S.input, flex: 1, minWidth: 120 },
+                  value: wsName,
+                  placeholder: t('name'),
+                  onChange: (event) => setWsName(event.target.value),
+                }),
+                h('button', {
+                  style: S.primary,
+                  disabled: wsBusy !== '' || !wsOwner.trim() || !wsName.trim(),
+                  onClick: bindWorkspace,
+                }, wsBusy === 'bind' ? t('绑定中…') : t('绑定')),
+                workspace && workspace.owner
+                  ? h('button', { style: S.danger, disabled: wsBusy !== '', onClick: clearWorkspace }, t('解除绑定'))
+                  : null,
+              ),
+              h('div', { style: { marginTop: 6 } },
+                h('input', {
+                  style: { ...S.input, fontFamily: 'ui-monospace, Consolas, monospace', fontSize: 12 },
+                  value: wsRoot,
+                  placeholder: t('仓库根目录（可选）：留空则用宿主默认工作目录'),
+                  onChange: (event) => setWsRoot(event.target.value),
+                }),
+                h('p', { style: S.notice }, t('填的是本地目录（不是 GitHub 地址）。宿主没有声明工作目录能力时，留空就等于不校验；填上才真的会检查这一个目录。')),
+              ),
+              workspace && workspace.gitRoot
+                ? h('p', { style: S.notice }, tf(t('记录的根目录：{0}'), maskPath(workspace.gitRoot)))
                 : null,
-              h('div', { style: S.line }, h('span', { style: S.label }, t('发布默认')), h('span', { style: S.value }, status && status.publish ? tf(t('分支 {0} · topic {1}'), publishBranchLabel, status.publish.topic) : '')),
-              h('div', { style: S.line }, h('span', { style: S.label }, t('宿主兼容')), h('span', { style: compatView.warn ? { ...S.value, color: 'var(--dsw-alias-state-warn-primary)' } : S.value }, compatView.text)),
-              status && status.error ? h('div', { style: S.warn }, status.error) : null,
-              status && status.errors && status.errors.length
-                ? status.errors.map((item, index) => h('div', { key: index, style: S.warn }, item))
-                : null,
-              status && status.network && status.network.hint
-                ? h('div', { style: S.warn }, status.network.hint)
+              // The verdict of the bind that just ran: checked and clean, or not
+              // checked and why. "Bound" alone would read as "verified".
+              wsVerdict
+                ? h('div', { style: { marginTop: 4 } },
+                  h('div', { style: S.line },
+                    h('span', { style: S.label }, t('校验')),
+                    h('span', { style: S.value }, wsVerdict.checked ? t('已校验') : t('未校验'))),
+                  h('div', { style: S.line },
+                    h('span', { style: S.label }, t('原因')),
+                    h('span', { style: S.value }, wsVerdict.checked ? '—' : tf(t('{0}：{1}'), wsVerdict.reason || t('未知'), localReasonLabel(wsVerdict.reason)))),
+                  h('div', { style: S.line },
+                    h('span', { style: S.label }, t('根目录')),
+                    h('span', { style: S.value }, maskPath(wsVerdict.gitRoot || '') || '—')),
+                )
                 : null,
             ),
             h('div', { style: S.card },
               h('div', { style: { ...S.line, justifyContent: 'space-between' } },
                 h('strong', { style: { fontSize: 13 } }, t('连接方式')),
                 h('span', { style: S.badge(authKind === 'app' || authKind === 'pat' || authKind === 'env') },
-                  { app: 'GitHub App', pat: t('个人访问令牌'), env: t('环境变量'), none: t('未连接') }[authKind] || authKind),
+                  { app: 'GitHub App', 'oauth-callback': t('App 用户授权（回调）'), device: t('设备码授权'), pat: t('个人访问令牌'), env: t('环境变量'), none: t('未连接') }[authKind] || authKind),
               ),
               h('p', { style: S.notice }, tf(t('当前账号：{0}{1}'), authAccount || '—', status && status.auth && status.auth.readOnly ? ' · 只读模式' : '')),
               installationMatch
                 ? h('p', { style: S.notice }, tf(t('installation 匹配来源：{0}（id {1}）'), matchSourceLabel, String(installationMatch.id)))
                 : null,
               h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', margin: '6px 0' } },
-                [['app', 'GitHub App'], ['oauth', t('App 用户授权')], ['pat', t('个人访问令牌')], ['env', tf(t('环境变量（{0}）'), status && status.connections ? status.connections.env.name : 'GITHUB_TOKEN')]].map(([kind, label]) =>
+                [['app', 'GitHub App'], ['oauth-callback', t('App 用户授权（回调）')], ['device', t('设备码授权')], ['pat', t('个人访问令牌')], ['env', tf(t('环境变量（{0}）'), status && status.connections ? status.connections.env.name : 'GITHUB_TOKEN')]].map(([kind, label]) =>
                   h('button', {
                     key: kind,
                     style: authKind === kind ? { ...S.primary, padding: '4px 12px', fontSize: 12 } : { ...S.button, padding: '4px 12px', fontSize: 12 },
@@ -1270,7 +2565,7 @@ window.__ModuleLoader__.load({
                       window.open(result.url, '_blank', 'noreferrer')
                       setAuthMessage(
                         result.callbackRegistered
-                          ? t('已打开 GitHub 授权页：同意后回来点「刷新状态」，再选「App 用户授权」。')
+                          ? t('已打开 GitHub 授权页：同意后回来点「刷新状态」，再选「App 用户授权（回调）」。')
                           : tf(t('先在 App 设置里加这个回调地址再授权：{0}'), result.callbackUrl),
                       )
                     } catch (failure) {
@@ -1280,15 +2575,15 @@ window.__ModuleLoader__.load({
                     }
                   },
                 }, authBusy === 'oauth' ? '打开中…' : t('授权 App 用户身份（拿通知与代码搜索）')),
-                status && status.connections && status.connections.oauth && status.connections.oauth.configured
+                status && status.connections && status.connections['oauth-callback'] && status.connections['oauth-callback'].configured
                   ? h('button', {
                       style: S.danger,
                       onClick: async () => {
                         await api('auth/oauth/clear', {})
-                        setAuthMessage(t('已删除用户授权'))
+                        setAuthMessage(t('已删除回调授权（设备码授权不受影响）'))
                         await refreshStatus()
                       },
-                    }, t('撤销用户授权'))
+                    }, t('撤销回调授权'))
                   : null,
               ),
               authMessage ? h('p', { style: /失败|没有|拒绝|过期|不能|需要/.test(authMessage) ? S.warn : S.notice }, authMessage) : null,
@@ -1345,6 +2640,27 @@ window.__ModuleLoader__.load({
                 : null,
               status && status.auth && status.auth.readOnly
                 ? h('p', { style: S.warn }, tf(t('只读：{0}'), status.auth.readOnlyReason || '当前连接没有写权限'))
+                : null,
+            ),
+          )
+          : null,
+
+        view === 'overview'
+          ? h('div', null,
+            h('div', { style: S.card },
+              h('div', { style: S.line }, h('span', { style: S.label }, 'GitHub App'), h('span', { style: S.value }, status && status.app ? `${status.app.name || '未命名'} · ID ${status.app.appId}` : t('尚未注册'))),
+              h('div', { style: S.line }, h('span', { style: S.label }, t('安装')), h('span', { style: S.value }, status && status.installation ? `${status.installation.account} (id ${privacy ? '•••' : status.installation.id})` : status && status.app ? 'App 已就绪，但还没安装到任何账号' : t('尚未注册'))),
+              status && status.app
+                ? h('div', { style: S.line }, h('span', { style: S.label }, t('令牌')), h('span', { style: S.value }, status.installationToken ? `有效至 ${new Date(status.installationToken.expiresAt).toLocaleTimeString()}` : t('尚未换取（首次调用时自动获取）')))
+                : null,
+              h('div', { style: S.line }, h('span', { style: S.label }, t('发布默认')), h('span', { style: S.value }, status && status.publish ? tf(t('分支 {0} · topic {1}'), publishBranchLabel, status.publish.topic) : '')),
+              h('div', { style: S.line }, h('span', { style: S.label }, t('宿主兼容')), h('span', { style: compatView.warn ? { ...S.value, color: 'var(--dsw-alias-state-warn-primary)' } : S.value }, compatView.text)),
+              status && status.error ? h('div', { style: S.warn }, status.error) : null,
+              status && status.errors && status.errors.length
+                ? status.errors.map((item, index) => h('div', { key: index, style: S.warn }, item))
+                : null,
+              status && status.network && status.network.hint
+                ? h('div', { style: S.warn }, status.network.hint)
                 : null,
             ),
             // Next-step card: exactly one primary action per state, so a user who
@@ -1408,7 +2724,7 @@ window.__ModuleLoader__.load({
                 status.installations.map((item) =>
                   h('div', { key: item.id, style: S.row },
                     h('span', { style: S.name }, `${item.account}${item.accountType ? ` · ${item.accountType}` : ''}`),
-                    h('span', { style: S.meta }, `id ${item.id}`),
+                    h('span', { style: S.meta }, privacy ? 'id •••' : `id ${item.id}`),
                     status.installation && String(status.installation.id) === String(item.id)
                       ? h('span', { style: S.badge(true) }, t('当前'))
                       : h('button', { style: S.button, disabled: busy === 'select', onClick: () => run('select', async () => { await api('installations/select', { id: item.id }); await refreshStatus() }) }, t('使用')),
@@ -1419,8 +2735,33 @@ window.__ModuleLoader__.load({
           )
           : null,
 
-        tab === 'repos'
+        view === 'repos'
           ? h('div', null,
+            // V-03: the board is an Issue/PR overview of one repository, so it is a
+            // sub-page here instead of a top-level view of its own (it used to sit
+            // under 「动态」, where it read as a second inbox).
+            h('div', { style: S.tabs, role: 'tablist' },
+              ['files', 'git', 'board', 'discussions', 'local'].map((key) =>
+                h(Tab, { key, active: repoTab === key, onClick: () => setRepoTab(key) },
+                  { files: t('文件'), git: t('分支与标签'), board: t('Issue / PR 看板'), discussions: t('讨论'), local: t('本地改动') }[key]),
+              ),
+            ),
+            // F-09b: the working tree of the bound repository, as its own tab for the
+            // same reason V-03 made the board one — it is about *this* repository,
+            // not a second kind of thing the console can do.
+            repoTab === 'local'
+              ? h(RepoLocal, { api })
+              : null,
+            // F-03/F-04: one page for refs, branch rules and the repository record.
+            repoTab === 'git'
+              ? h(RepoGit, {
+                api,
+                repo: selectedRepo || targetRepoFull(),
+                onOpenConnection: () => { setView('settings'); setSub('conn') },
+              })
+              : null,
+            repoTab === 'files'
+              ? h('div', null,
             h('div', { style: { display: 'flex', gap: 8, marginBottom: 10 } },
               h('input', { style: S.input, value: repoQuery, placeholder: t('按 owner/name 过滤'), onChange: (event) => setRepoQuery(event.target.value), onKeyDown: (event) => { if (event.key === 'Enter') void loadRepos() } }),
               h('button', { style: S.button, disabled: busy === 'repos', onClick: loadRepos }, busy === 'repos' ? '查询中…' : t('查询')),
@@ -1516,10 +2857,100 @@ window.__ModuleLoader__.load({
                   ),
               )
               : null,
+              )
+              : null,
+            repoTab === 'board'
+              ? h('div', null,
+                h('div', { style: { ...S.card, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+                  h('span', { style: S.meta }, selectedRepo || targetRepoFull() || t('未选仓库')),
+                  h('button', { style: S.button, disabled: busy === 'board', onClick: loadBoard }, busy === 'board' ? t('读取中…') : t('读取看板')),
+                  h('span', { style: S.meta }, t('只读视图：按状态分列，不做拖拽（拖拽等于隐式写操作）')),
+                ),
+                boardData
+                  ? h('div', null,
+                    h('div', { style: S.card },
+                      h('strong', { style: { fontSize: 13 } }, t('统计')),
+                      h('div', { style: { ...S.line, flexWrap: 'wrap' } },
+                        h('span', { style: S.value },
+                          tf(t('未关闭 Issue {0} · 开放 PR {1} · 最近关闭 {2} · 最近合并 {3}'),
+                            String(boardData.stats.openIssues),
+                            String(boardData.stats.openPulls),
+                            String(boardData.stats.closedIssues),
+                            String(boardData.stats.mergedPulls))),
+                      ),
+                      h('div', { style: S.line },
+                        h('span', { style: S.label }, t('闲置')),
+                        h('span', { style: S.value },
+                          tf(t('{0} 条超过 {1} 天没有更新'), String(boardData.stats.stale), String(boardData.stats.staleDays))),
+                      ),
+                      boardData.stats.authors.length
+                        ? h('div', { style: S.line },
+                          h('span', { style: S.label }, t('活跃作者')),
+                          h('span', { style: S.value }, boardData.stats.authors.map((item) => `${item.user} (${item.count})`).join(' · ')),
+                        )
+                        : null,
+                    ),
+                    h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10 } },
+                      boardData.columns.map((column) =>
+                        h('div', { key: column.id, style: S.card },
+                          h('div', { style: { ...S.line, justifyContent: 'space-between' } },
+                            h('strong', { style: { fontSize: 12 } },
+                              { openIssues: t('未关闭 Issue'), openPulls: t('开放 PR'), closed: t('最近关闭'), merged: t('最近合并') }[column.id]),
+                            h('span', { style: S.meta }, String(column.items.length)),
+                          ),
+                          column.items.length
+                            ? column.items.slice(0, 20).map((item) =>
+                              h('div', { key: `${column.id}-${item.number}`, style: { ...S.row, alignItems: 'flex-start' } },
+                                h('span', { style: { ...S.meta, width: 46 } }, `#${item.number}`),
+                                h('span', { style: S.name }, item.title),
+                                item.labels.length ? h('span', { style: S.meta }, item.labels.join(', ')) : null,
+                              ),
+                            )
+                            : h('p', { style: S.notice }, t('空')),
+                        ),
+                      ),
+                    ),
+                    h('p', { style: S.notice }, t('每列最多显示 20 条，按 GitHub 的更新时间排序。')),
+                  )
+                  : null,
+              )
+              : null,
+            // F-12: the forum of this repository. A read-only page on purpose — the
+            // three writes (comment, answer, close) live in `gh_discussions`, where
+            // the approval card can see them, and a panel button that skipped the
+            // gate would be the one way around it.
+            repoTab === 'discussions'
+              ? h('div', null,
+                h('div', { style: { ...S.card, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+                  h('span', { style: S.meta }, selectedRepo || targetRepoFull() || t('未选仓库')),
+                  h('button', { style: S.button, disabled: busy === 'discussions', onClick: loadDiscussions }, busy === 'discussions' ? t('读取中…') : t('读取讨论')),
+                  h('span', { style: S.meta }, t('只读：发帖 / 标答案 / 关闭请用 gh_discussions（那里有审批闸门）')),
+                ),
+                discussionsData
+                  ? h('div', { style: S.card },
+                    h('strong', { style: { fontSize: 13 } },
+                      tf(t('讨论（共 {0} 条，已取回 {1} 条）'), String(discussionsData.totalCount), String(discussionsData.returned))),
+                    discussionsData.items.length
+                      ? discussionsData.items.map((item) =>
+                        h('div', { key: item.id, style: { ...S.row, alignItems: 'flex-start' } },
+                          h('span', { style: { ...S.meta, width: 46 } }, `#${item.number}`),
+                          h('span', { style: S.name }, item.title),
+                          h('span', { style: S.meta },
+                            [item.category, item.answered ? t('已回答') : t('未回答'), item.closed ? t('已关闭') : ''].filter(Boolean).join(' · ')),
+                        ),
+                      )
+                      : h('p', { style: S.notice }, t('这个仓库没有讨论（或没启用 Discussions）。')),
+                    discussionsData.pageInfo && discussionsData.pageInfo.hasNextPage
+                      ? h('p', { style: S.notice }, t('还有更多：翻页要用 gh_discussions 带 cursor（面板只取第一页）。'))
+                      : null,
+                  )
+                  : null,
+              )
+              : null,
           )
           : null,
 
-        tab === 'inbox'
+        view === 'inbox'
           ? h('div', null,
             h('div', { style: { display: 'flex', gap: 8, marginBottom: 10, flexWrap: 'wrap' } },
               h('span', { style: { ...S.meta, alignSelf: 'center' } }, selectedRepo || targetRepoFull() || t('未选仓库')),
@@ -1597,8 +3028,12 @@ window.__ModuleLoader__.load({
             inbox.pulls
               ? h('div', { style: S.card },
                 h('strong', { style: { fontSize: 13 } }, `Pull requests (${inbox.pulls.returned})`),
-                inbox.pulls.items.map((item) =>
-                  h('div', { key: item.number, style: { ...S.row, cursor: 'pointer' }, onClick: () => openPull(item.number) },
+                inbox.pulls.items.map((item, index) =>
+                  h('div', {
+                    key: item.number,
+                    style: { ...S.row, cursor: 'pointer', ...(index === cursorOn ? { background: 'var(--dsw-alias-bg-layer-2)', outline: '1px solid var(--dsw-alias-border-l2)' } : {}) },
+                    onClick: () => { setListCursor(index); openPull(item.number) },
+                  },
                     h('span', { style: { ...S.meta, width: 46 } }, `#${item.number}`),
                     h('span', { style: S.name }, item.title),
                     h('span', { style: S.meta }, `${item.head} → ${item.base}`),
@@ -1682,7 +3117,7 @@ window.__ModuleLoader__.load({
           )
           : null,
 
-        tab === 'publish'
+        view === 'settings' && sub === 'publish'
           ? h('div', null,
             h('div', { style: S.card },
               h('strong', { style: { fontSize: 13 } }, t('把它发到 GitHub')),
@@ -1844,7 +3279,7 @@ window.__ModuleLoader__.load({
           )
           : null,
 
-        tab === 'market'
+        view === 'settings' && sub === 'publish'
           ? h('div', null,
             h('div', { style: S.card },
               h('label', { style: { display: 'block', fontSize: 12, color: 'var(--dsw-alias-label-secondary)', marginBottom: 4 } }, t('包名（npm 名，如 dsh-my-plugin）')),
@@ -1904,62 +3339,34 @@ window.__ModuleLoader__.load({
             ),
           )
           : null,
-        tab === 'board'
+        view === 'activity'
           ? h('div', null,
             h('div', { style: { ...S.card, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
-              h('button', { style: S.button, disabled: busy === 'board', onClick: loadBoard }, busy === 'board' ? t('读取中…') : t('读取看板')),
-              h('span', { style: S.meta }, t('只读视图：按状态分列，不做拖拽（拖拽等于隐式写操作）')),
+              h('span', { style: S.meta }, selectedRepo || targetRepoFull() || t('未选仓库')),
+              h('button', { style: S.button, disabled: busy === 'activity', onClick: loadActivity }, busy === 'activity' ? t('读取中…') : t('刷新动态')),
+              h('span', { style: S.meta }, t('这里读的是 GitHub 上这个仓库的事件流；本插件自己的写操作留痕在「设置 → 审计」。')),
             ),
-            boardData
-              ? h('div', null,
-                h('div', { style: S.card },
-                  h('strong', { style: { fontSize: 13 } }, t('统计')),
-                  h('div', { style: { ...S.line, flexWrap: 'wrap' } },
-                    h('span', { style: S.value },
-                      tf(t('未关闭 Issue {0} · 开放 PR {1} · 最近关闭 {2} · 最近合并 {3}'),
-                        String(boardData.stats.openIssues),
-                        String(boardData.stats.openPulls),
-                        String(boardData.stats.closedIssues),
-                        String(boardData.stats.mergedPulls))),
-                  ),
-                  h('div', { style: S.line },
-                    h('span', { style: S.label }, t('闲置')),
-                    h('span', { style: S.value },
-                      tf(t('{0} 条超过 {1} 天没有更新'), String(boardData.stats.stale), String(boardData.stats.staleDays))),
-                  ),
-                  boardData.stats.authors.length
-                    ? h('div', { style: S.line },
-                      h('span', { style: S.label }, t('活跃作者')),
-                      h('span', { style: S.value }, boardData.stats.authors.map((item) => `${item.user} (${item.count})`).join(' · ')),
-                    )
-                    : null,
+            activity
+              ? h('div', { style: S.card },
+                h('div', { style: { ...S.line, justifyContent: 'space-between' } },
+                  h('strong', { style: { fontSize: 13 } }, tf(t('最近 {0} 条事件'), String(activity.returned))),
+                  h('span', { style: S.meta }, t('GitHub 最多保留 300 条 / 90 天')),
                 ),
-                h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10 } },
-                  boardData.columns.map((column) =>
-                    h('div', { key: column.id, style: S.card },
-                      h('div', { style: { ...S.line, justifyContent: 'space-between' } },
-                        h('strong', { style: { fontSize: 12 } },
-                          { openIssues: t('未关闭 Issue'), openPulls: t('开放 PR'), closed: t('最近关闭'), merged: t('最近合并') }[column.id]),
-                        h('span', { style: S.meta }, String(column.items.length)),
-                      ),
-                      column.items.length
-                        ? column.items.slice(0, 20).map((item) =>
-                          h('div', { key: `${column.id}-${item.number}`, style: { ...S.row, alignItems: 'flex-start' } },
-                            h('span', { style: { ...S.meta, width: 46 } }, `#${item.number}`),
-                            h('span', { style: S.name }, item.title),
-                            item.labels.length ? h('span', { style: S.meta }, item.labels.join(', ')) : null,
-                          ),
-                        )
-                        : h('p', { style: S.notice }, t('空')),
+                activity.items.length
+                  ? activity.items.map((item) =>
+                    h('div', { key: item.id, style: { ...S.row, alignItems: 'flex-start' } },
+                      h('span', { style: { ...S.meta, width: 150 } }, String(item.createdAt || '').replace('T', ' ').slice(0, 19)),
+                      h('span', { style: { ...S.meta, width: 130 } }, item.type),
+                      h('span', { style: { ...S.meta, width: 110 } }, item.actor),
+                      h('span', { style: S.value }, item.action ? `${item.action}${item.subject ? ` · ${item.subject}` : ''}` : item.subject || '—'),
                     ),
-                  ),
-                ),
-                h('p', { style: S.notice }, t('每列最多显示 20 条，按 GitHub 的更新时间排序。')),
+                  )
+                  : h('p', { style: S.notice }, t('这个仓库最近没有事件。')),
               )
-              : null,
+              : h('p', { style: S.notice }, t('点「刷新动态」读取这个仓库在 GitHub 上的最近事件。')),
           )
           : null,
-        tab === 'audit'
+        view === 'settings' && sub === 'audit'
           ? h('div', null,
             h('div', { style: S.card },
               h('div', { style: { ...S.line, justifyContent: 'space-between' } },
@@ -1977,19 +3384,25 @@ window.__ModuleLoader__.load({
                     tf(t('共 {0} 条，其中被拒绝 {1} 条。文件：{2}'),
                       String(audit.summary ? audit.summary.returned : 0),
                       String(audit.summary ? audit.summary.refused : 0),
-                      audit.path || ''),
+                      audit.path ? (privacy ? maskPath(audit.path) : audit.path) : ''),
                   ),
+                  // F-14: what the request budget actually cost. `304 命中` is the
+                  // saving, `缓存` is how many endpoints hold a validator, and
+                  // `限流` is counted rather than inferred from a red row.
+                  status && status.stats
+                    ? h('p', { style: S.notice },
+                      tf(t('请求 {0} 次 · 304 命中 {1} 次 · 缓存 {2} 个端点 · 限流 {3} 次'),
+                        String(status.stats.requests || 0),
+                        String(status.stats.notModified || 0),
+                        String(status.stats.cached || 0),
+                        String(status.stats.rateLimited || 0)),
+                    )
+                    : null,
                   audit.items.length
                     ? audit.items
                         .slice()
                         .reverse()
-                        .map((entry, index) =>
-                          h('div', { key: `${entry.at || ''}-${index}`, style: S.row },
-                            h('span', { style: { ...S.meta, width: 150 } }, String(entry.at || '').replace('T', ' ').slice(0, 19)),
-                            h('span', { style: S.name }, String(entry.action || '')),
-                            h('span', { style: S.meta }, entry.ok === false ? `${t('被拒绝')}${entry.detail ? ` · ${entry.detail}` : ''}` : entry.account || ''),
-                          ),
-                        )
+                        .map((entry, index) => h(AuditRow, { key: `${entry.at || ''}-${index}`, entry }))
                     : h('p', { style: S.notice }, t('没有匹配的审计记录')),
                 )
                 : h('p', { style: S.notice }, t('点一个筛选按钮读取本机的审计记录')),
