@@ -6,27 +6,26 @@ on:
         description: 'Run npm publish --dry-run'
         type: boolean
         default: false
+permissions:
+  contents: read
+  id-token: write
 concurrency:
   group: npm-publish
   cancel-in-progress: false
 jobs:
   publish:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
       - name: Ensure npm supports trusted publishing (needs >= 11.5.1)
         run: npm install -g npm@11 && npm --version
-      - name: Configure npm registry
-        run: npm config set registry https://registry.npmjs.org/
-      - name: Show OIDC availability
-        run: node -e "console.log('oidc_request_url=' + Boolean(process.env.ACTIONS_ID_TOKEN_REQUEST_URL), 'oidc_request_token=' + Boolean(process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN))"
       - name: Show target
         run: node -e "const p=require('./package.json');console.log(p.name+'@'+p.version)"
       - name: Publish
-        run: npm publish --provenance --access public --loglevel verbose ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: npm publish --provenance --access public ${{ inputs.dry_run && '--dry-run' || '' }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
