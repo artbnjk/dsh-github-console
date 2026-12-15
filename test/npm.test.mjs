@@ -67,6 +67,11 @@ test('publishWorkflowYaml is stable across calls', () => {
   assert.equal(first, second)
   assert.match(first, /^name: publish$/m)
   assert.match(first, /npm publish --provenance/)
+  // Token fallback: NPM_TOKEN comes from repository secrets; id-token: write
+  // still signs provenance, and setup-node writes the registry config.
+  assert.match(first, /NODE_AUTH_TOKEN: \$\{\{ secrets\.NPM_TOKEN \}\}/)
+  assert.match(first, /^\s+id-token: write$/m)
+  assert.match(first, /registry-url: 'https:\/\/registry\.npmjs\.org'/)
   // Anything per-call (a timestamp, a random id) would turn every publish into a
   // spurious workflow change, so the body must not contain one.
   assert.ok(!/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}/i.test(first), 'workflow must not embed a random id')
@@ -125,7 +130,6 @@ test('an App connection takes the login from the installation and never asks /us
     { get: (name) => (name === 'credentials' ? fakeCredentials({
       'github-console/active': { kind: 'app' },
       'github-console/app': { appId: '1', pem: 'dummy-pem', owner: 'app-owner' },
-      // An org installation has no personal login: fall back to the App's owner.
       'github-console/install': { id: 2, account: '', permissions: {} },
     }) : null) },
     ghCfg,
