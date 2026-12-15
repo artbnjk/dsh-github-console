@@ -30,7 +30,7 @@
           "source": {
             "type": "git",
             "url": "https://github.com/artbnjk/dsh-github-console",
-            "commit": "fa0df917bf5682598666a6d94754ac8993654e67"
+            "commit": "2e6771edf479dad27604f921c68ecb04907a10f0"
           },
           "engines": {
             "dsh": ">=0.3.0-rc.1 <0.4.0-0"
