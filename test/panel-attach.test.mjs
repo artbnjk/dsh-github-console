@@ -123,6 +123,33 @@ test('a host that already has a webServer is registered on the real prefix, exac
   assert.equal(config.kind, 'prefix', 'the host must treat the handler as a prefix router')
   assert.equal(config.path, PREFIX, 'the prefix must be the one the routes and the client agree on')
   assert.equal(typeof config.handler, 'function', 'the host calls this; it must be a function')
+  assert.equal(typeof config.auth, 'function', 'the host calls this selector per request; it must be a function')
+
+  // DSH 0.3 route auth matrix: only the exact market index is anonymous, under
+  // any method and with or without a query string; every other route is required.
+  const auth = config.auth
+  for (const method of ['GET', 'POST', 'PUT', 'DELETE']) {
+    for (const pathname of [`${PREFIX}/market/index.json`, `${PREFIX}/market/index.json?refresh=1`]) {
+      assert.equal(auth({ method, url: new URL(`http://127.0.0.1${pathname}`) }), 'anonymous', `${method} ${pathname} must stay anonymous`)
+    }
+  }
+  const requiredPaths = [
+    `${PREFIX}/api/status`,
+    `${PREFIX}/setup`,
+    `${PREFIX}/callback`,
+    `${PREFIX}/oauth/callback`,
+    `${PREFIX}/device`,
+    `${PREFIX}/bridge`,
+    `${PREFIX}/bridge/token`,
+    `${PREFIX}/locale/panel-en.json`,
+    `${PREFIX}/`,
+    `${PREFIX}/unknown`,
+  ]
+  for (const pathname of requiredPaths) {
+    for (const method of ['GET', 'POST']) {
+      assert.equal(auth({ method, url: new URL(`http://127.0.0.1${pathname}`) }), 'required', `${method} ${pathname} must require host auth`)
+    }
+  }
 })
 
 test('the handler the host received answers a real request instead of 404ing', async () => {
@@ -132,9 +159,10 @@ test('the handler the host received answers a real request instead of 404ing', a
 
   const { handler } = server.calls[0].config
 
-  // 1. A private route with no credential: the fence must answer 401. This is
-  //    only reachable if the handler rebuilt the URL from `request.url` — the
-  //    404 arm is what a dropped or malformed URL produces instead.
+  // 1. A private route with no bridge credential: the token gate must answer
+  //    401. This is only reachable if the handler rebuilt the URL from
+  //    `request.url` — the 404 arm is what a dropped or malformed URL produces
+  //    instead.
   const denied = recorder()
   await assert.doesNotReject(
     async () => handler({ url: `${PREFIX}/api/status`, method: 'GET', headers: {} }, denied),
@@ -142,9 +170,10 @@ test('the handler the host received answers a real request instead of 404ing', a
   )
   assert.equal(denied.state.status, 401, `an unauthenticated ${PREFIX}/api/status must be 401, not ${denied.state.status}`)
 
-  // 2. The one public route that proves the surface is really mounted: /bridge
-  //    hands out the HttpOnly cookie. A 0 here means the handler never wrote,
-  //    i.e. it is not wired to `panel.handleHttp` at all.
+  // 2. The bridge route that proves the surface is really mounted: /bridge
+  //    hands out the HttpOnly cookie (the host's route auth admits it before
+  //    the handler runs). A 0 here means the handler never wrote, i.e. it is
+  //    not wired to `panel.handleHttp` at all.
   const bridge = recorder()
   await assert.doesNotReject(async () => handler({ url: `${PREFIX}/bridge`, method: 'GET', headers: {} }, bridge))
   assert.equal(bridge.state.status, 200, `GET ${PREFIX}/bridge must answer 200, not ${bridge.state.status}`)
@@ -342,6 +371,7 @@ test('a webServer without register() is not reported as attached, because nothin
   // claimed a mount that did not happen.
   const bridge = await bridgeOf(host)
   assert.equal(bridge.webAttached, false, 'a host with no register() was never mounted, so webAttached must be false')
+  assert.equal(bridge.admission, 'none', 'without a mounted webServer the only admission state is none')
 })
 
 test('a failed mount does not consume the attempt: a working webServer later still attaches', async () => {
@@ -372,7 +402,9 @@ test('a webServer that does register is still reported as attached', async () =>
   apply(host.ctx, {})
 
   assert.equal(server.calls.length, 1)
-  assert.equal((await bridgeOf(host)).webAttached, true, 'a real mount must still read as attached')
+  const bridge = await bridgeOf(host)
+  assert.equal(bridge.webAttached, true, 'a real mount must still read as attached')
+  assert.equal(bridge.admission, 'webServer', 'a real mount reports admission webServer')
 })
 
 

@@ -1,11 +1,15 @@
 /**
- * D-14, two defects found after 0.10.0 shipped:
+ * The panel's admission boundary and its credential gate, plus two defects found
+ * after 0.10.0 shipped:
  *
- * 1. The catalog entry was merged with a warning because this bundle registers
- *    webServer routes without asking the host's `connection` fence. Every private
- *    route must now answer the fence's rejection (403 untrusted Host/Origin, 401
- *    unauthenticated) before doing anything; the market index stays public because
- *    the host-side market reader fetches it without a browser session.
+ * 1. Under DSH 0.3 route admission is owned by the host's WebServer `auth`
+ *    selector: only the market index is anonymous (the host-side market reader
+ *    fetches it without a browser session, and the host's Host/Origin source
+ *    policy still applies), every other route is `required`. The selector
+ *    matrix and the attached `admission: 'webServer'` state are asserted in
+ *    panel-attach.test.mjs; here the unmounted surface reports `none` and the
+ *    direct handler still serves the market index and refuses `/api/*` without a
+ *    bridge credential.
  *
  * 2. An expired OAuth token was offered as the active connection, and every call
  *    then failed with GitHub's opaque "Bad credentials". resolveAuth() must skip it
@@ -56,14 +60,6 @@ function recorder() {
   }
 }
 
-/** A fake host whose connection service answers the fence with `rejection`. */
-function hostWithFence(rejection, credentials = {}) {
-  const { ctx, store } = fakeCtx({ credentials })
-  const original = ctx.get
-  ctx.get = (name) => (name === 'connection' ? { requestRejection: () => rejection } : original.call(ctx, name))
-  return { ctx, store }
-}
-
 function panelFor(ctx, transport) {
   const cfg = normalizeConfig(CONFIG)
   const gh = createGithub(ctx, cfg, transport)
@@ -80,46 +76,42 @@ function streamRequest(method, pathname, headers = {}, body = '{}') {
   return Object.assign(Readable.from([body]), { method, url: pathname, headers })
 }
 
-test('a private route answers the connection fence before anything else', async () => {
-  const { ctx } = hostWithFence(403)
-  const { panel } = panelFor(ctx, fakeTransport([]))
-  const response = recorder()
-  await panel.handleHttp({ method: 'GET', url: '/github-console/api/status', headers: {} }, response, new URL('http://127.0.0.1/github-console/api/status'))
-  assert.equal(response.state.status, 403)
-  assert.match(response.state.body, /HOST_UNTRUSTED/)
-})
-
-test('an unauthenticated peer is answered 401 by the fence, not by the bridge token', async () => {
-  const { ctx } = hostWithFence(401)
-  const { panel } = panelFor(ctx, fakeTransport([]))
-  const response = recorder()
-  await panel.handleHttp({ method: 'POST', url: '/github-console/api/status', headers: {} }, response, new URL('http://127.0.0.1/github-console/api/status'))
-  assert.equal(response.state.status, 401)
-  assert.match(response.state.body, /UNAUTHORIZED/)
-})
-
-test('without a connection service the panel degrades to the bridge token and says so', async () => {
+test('without a mounted webServer the panel reports admission none', () => {
   const { ctx } = fakeCtx()
   const { panel } = panelFor(ctx, fakeTransport([]))
-  const response = recorder()
-  await panel.handleHttp({ method: 'GET', url: '/github-console/market/index.json', headers: {} }, response, new URL('http://127.0.0.1/github-console/market/index.json'))
   assert.equal(panel.bridgeStatus().admission, 'none')
-
-  const privateResponse = recorder()
-  await panel.handleHttp({ method: 'POST', url: '/github-console/api/status', headers: {} }, privateResponse, new URL('http://127.0.0.1/github-console/api/status'))
-  assert.equal(privateResponse.state.status, 401)
 })
 
-test('the market index stays anonymous for the host-side reader', async () => {
-  const { ctx, store } = hostWithFence(403, {
-    'github-console/index': { kind: 'grant', payload: { body: JSON.stringify({ format: 1, plugins: [] }) } },
+test('the market index is served directly to an anonymous caller', async () => {
+  const { ctx, store } = fakeCtx({
+    credentials: {
+      'github-console/index': { kind: 'grant', payload: { body: JSON.stringify({ format: 1, plugins: [] }) } },
+    },
   })
   const { panel } = panelFor(ctx, fakeTransport([]))
   assert.ok(store.has('github-console/index'))
   const response = recorder()
-  await panel.handleHttp({ method: 'GET', url: '/github-console/market/index.json', headers: {} }, response, new URL('http://127.0.0.1/github-console/market/index.json'))
+  await panel.handleHttp(
+    { method: 'GET', url: '/github-console/market/index.json', headers: {} },
+    response,
+    new URL('http://127.0.0.1/github-console/market/index.json'),
+  )
   assert.equal(response.state.status, 200)
   assert.match(response.state.body, /"format":1/)
+})
+
+test('the api gate answers 401 without a bridge credential for GET and POST', async () => {
+  const { ctx } = fakeCtx()
+  const { panel } = panelFor(ctx, fakeTransport([]))
+  for (const method of ['GET', 'POST']) {
+    const response = recorder()
+    const request =
+      method === 'POST'
+        ? streamRequest('POST', '/github-console/api/status', {})
+        : { method, url: '/github-console/api/status', headers: {} }
+    await panel.handleHttp(request, response, new URL('http://127.0.0.1/github-console/api/status'))
+    assert.equal(response.state.status, 401, `${method} /github-console/api/status without a credential must be 401`)
+  }
 })
 
 test('an expired OAuth token is skipped instead of being offered to call()', async () => {

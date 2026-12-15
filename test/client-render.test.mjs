@@ -341,7 +341,7 @@ function statusWithHealth(health) {
     installationToken: { expiresAt: new Date(Date.now() + 3600000).toISOString(), valid: true },
     publish: { branch: '', topic: 'dsh-plugin', marketIndexUrls: [] },
     auth: { kind: 'app', account: 'me', capabilities: { repoRead: true, repoWrite: true }, readOnly: false, readOnlyGate: false, readOnlySource: '' },
-    compat: { version: '0.2.2-rc.5', supported: true, missing: [], degraded: [] },
+    compat: { version: '0.3.0-rc.1', supported: true, missing: [], degraded: [] },
     stats: { requests: 12, notModified: 3, cached: 2, rateLimited: 0 },
     limits: { core: { limit: 5000, remaining: 4990, resetAt: null } },
     repositoryCount: 2,
@@ -356,7 +356,7 @@ const HEALTH = {
     { key: 'quota', level: 'ok', remaining: 4990, limit: 5000, resetAt: null },
     { key: 'token', level: 'warn', leftMs: 9 * 60 * 1000 },
     { key: 'audit', level: 'ok', bytes: 1024, limit: 2 * 1024 * 1024 },
-    { key: 'host', level: 'ok', version: '0.2.2-rc.5' },
+    { key: 'host', level: 'ok', version: '0.3.0-rc.1' },
   ],
 }
 
@@ -370,7 +370,7 @@ test('V-01: the health strip renders all four items and offers the one fix that 
   assert.match(text, /配额 4990\/5000/)
   assert.match(text, /令牌 9 分钟后到期/)
   assert.match(text, /审计 1 KB\/2\.0 MB/)
-  assert.match(text, /宿主 0\.2\.2-rc\.5/)
+  assert.match(text, /宿主 0\.3\.0-rc\.1/)
   // The worst item is the token, so the button goes to the connection page.
   assert.match(text, /去处理/)
 })

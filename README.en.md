@@ -21,7 +21,7 @@ Panel: the **GitHub console** entry in the sidebar; the section with the same na
 - **Five connection kinds**: GitHub App installation, App user authorization (OAuth callback), **device-code authorization (Device Flow)**, personal access token, environment variable.
 - The panel and the tools are the same surface: both leave through the single exit `gh.call()`, so the read-only switch, the capability check and the audit row behave the same whoever starts the call.
 
-Two shipped documents are worth opening first: **`docs/SELF-TEST.md`** is a 13-step self-test a stranger can run verbatim (command / expected output / what to do when it fails), and **`CHANGELOG.md`** carries the item-by-item 0.12.0 entry that says what this version changed and which acceptance check proves it.
+Two shipped documents are worth opening first: **`docs/SELF-TEST.md`** is a 13-step self-test a stranger can run verbatim (command / expected output / what to do when it fails), and **`CHANGELOG.md`** carries the item-by-item 0.13.0 entry that says what this version changed and which acceptance check proves it.
 
 ## Icon and screenshots
 
@@ -242,9 +242,8 @@ This exists for one common situation: after installing a GitHub accelerator (Wat
 
 ## Host compatibility
 
-- `engines.dsh` in `package.json` is `">=0.2.1-0 <0.3.0-0"`: the host evaluates it with `includePrerelease` semantics, so `0.2.2-rc.5` is accepted and `0.3.0-rc.1` is refused.
-- **Once 0.3 ships, this plugin refuses to load** — a deliberate trade (worse to load and break than to refuse), and a compatible release follows within 48 hours.
-- The Status card carries a **Host compatibility** row: the current host version ("compatible 0.2.2-rc.5") or "host version out of the supported range", together with any missing host service (`webServer` missing = no panel routes, `pluginMarket` missing = the market tab degrades, `credentials` missing = fatal).
+- `engines.dsh` in `package.json` is `">=0.3.0-rc.1 <0.4.0-0"`: it supports DSH `0.3.0-rc.1` and `0.3.x`, does **not** support `0.2.x`, and refuses `0.4.x` (prereleases included); `hostCompatible()` in `lib/compat.mjs` applies the same `includePrerelease` semantics.
+- The Status card carries a **Host compatibility** row: the current host version ("compatible 0.3.0-rc.1") or "host version out of the supported range", together with any missing host service (`webServer` missing = no panel routes, `pluginMarket` missing = the market tab degrades, `credentials` missing = fatal).
 - The panel and `gh_status.compat` use the same judge (`lib/compat.mjs`), so it cannot claim compatibility for a version the host refuses to load.
 
 ## Idempotency: a retry does not create a second object
@@ -272,7 +271,7 @@ The 21 tool names and schemas are locked verbatim by `test/fixtures/tools.snapsh
 npm test                            # 48 files, 454 cases (453 pass / 1 skipped; node --test, TAP summary)
 node scripts/check.mjs              # tool count 21, version, line ceilings, import direction, security markers, tool snapshot
 node scripts/check-i18n.mjs         # every t('…') key exists in locale/panel-en.json and nothing is unused (478/478 today)
-node scripts/check-release.mjs      # package / PLUGIN_VERSION / CHANGELOG / market index agree (0.12.0 today)
+node scripts/check-release.mjs      # package / PLUGIN_VERSION / CHANGELOG / market index agree (0.13.0 today)
 node scripts/gates.mjs              # 22 gates (22/22 today)
 node scripts/acceptance.mjs         # A01…A15 (FAIL exits 1, SKIP does not)
 node scripts/commit-check.mjs       # commit message rules (prints SKIP(no-git) on a machine without git)
@@ -280,7 +279,7 @@ node scripts/commit-check.mjs       # commit message rules (prints SKIP(no-git) 
 
 `npm run gate` chains those seven (CI's `ci.yml` runs the same set). **Sandbox / Windows note**: `node --test` fails with `spawn EPERM` unless it gets `--experimental-test-isolation=none` and an explicit file list — `npm test` already expands to that, and a manual single-file run needs the same flag.
 
-Module map (`index.js` is assembly only, 233 lines; the behaviour lives in the 61 modules under `lib/`, one job each — the 30 below are the structural ones):
+Module map (`index.js` is assembly only, 234 lines; the behaviour lives in the 61 modules under `lib/`, one job each — the 30 below are the structural ones):
 
 | Module | Job |
 |---|---|
@@ -349,19 +348,19 @@ Module map (`index.js` is assembly only, 233 lines; the behaviour lives in the 6
 
 ## Known deviations (recorded honestly)
 
-- **Three line ceilings sit above the plan's table**: `lib/gh.mjs` 1680 (raised by 40 for D-14/D-15 in 0.10.1, recorded), `lib/idempotency.mjs` 370, `lib/destructive.mjs` 550 (measured 476/550 after D6; the ceiling itself did not move). Those numbers are the measured size after a verbatim move plus a margin, not new targets; the ceilings live only in `LINE_LIMITS` of `scripts/check.mjs`, and raising one requires a stated reason. **`lib/discussions.mjs` is this version's fourth**: 340 → 380 (measured 378), because of the two new constant documents and the category lookup `create` needs — recorded beside its ceiling. **`lib/tools.mjs` is the counter-example**: after 41→18 the text got *longer* (every description rewritten, every `action` branch spelled out), so instead of raising the ceiling the surface was split by responsibility into `lib/tools.mjs`(350) / `lib/tools-repo.mjs`(500) / `lib/tools-plugin.mjs`(340), all three registering through one shared `register`, which is why the approval wrapper and the registration order cannot diverge between them.
+- **Three line ceilings sit above the plan's table**: `lib/gh.mjs` 1680 (raised by 40 for D-14/D-15 in 0.10.1, recorded), `lib/idempotency.mjs` 370, `lib/destructive.mjs` 550 (measured 476/550 after D6; the ceiling itself did not move). Those numbers are the measured size after a verbatim move plus a margin, not new targets; the ceilings live only in `LINE_LIMITS` of `scripts/check.mjs`, and raising one requires a stated reason. **`lib/discussions.mjs` is this version's fourth**: 340 → 380 (measured 378), because of the two new constant documents and the category lookup `create` needs — recorded beside its ceiling. **`lib/tools.mjs` is the counter-example**: after the historical 41→18 tool-surface consolidation the text got *longer* (every description rewritten, every `action` branch spelled out), so instead of raising the ceiling the surface was split by responsibility into `lib/tools.mjs`(350) / `lib/tools-repo.mjs`(500) / `lib/tools-plugin.mjs`(340), all three registering through one shared `register`, which is why the approval wrapper and the registration order cannot diverge between them.
 - **D-09 lands as configuration plus a check script only**: there is no git on this machine, so `changeset version` is not run; the four copies of the version are kept in step by `scripts/check-release.mjs` and a manual step.
 - **D-10's local gate spins safely**: `SKIP(no-git)` is not a pass; the real gate is CI (`commitlint` / `scripts/commit-check.mjs`).
 - **Ordinary panel writes still have no one-shot nonce**: for `/api/*` writes `approval: 'panel-nonce'` is still a channel marker (`usingApproval('panel-nonce')` plus `via=panel`), protected by the same-origin route and the bridge token (constant-time comparison). The **proposal approval path is now real**: one nonce per proposal, sha256 on the server, single use, `safeEqual`, voided after five failures. `app.ui.nonce` (tab switching) is unrelated to both.
-- **Nothing executes an approved proposal yet**: `proposals.execute()` (`approved → executing → done/failed`) exists and is tested, but the `gh_approvals` tool that calls it belongs to the tool-surface batch; today a panel approval only moves the proposal to `approved`.
+- **The execution entry for approved proposals is wired**: `gh_approvals#approve` calls `proposals.execute()` (`lib/tools.mjs`); a panel approval only moves the proposal to `approved`, and that tool then runs it and returns the result.
 - **A deduped proposal gets no nonce**: re-issuing one would let a stale page approve a proposal you are no longer looking at. Reject it and create a new one instead.
 
 ## Security
 
 - The private key, installation tokens and the bridge token stay on the Host side. The panel talks to the same-origin `/github-console/api/*` with `Authorization: Bearer`; without the token the answer is 401, and the token comparison is constant time (sha256 digest first, then `timingSafeEqual`).
-- **The bridge token has two transports** (fixed in 0.11.0): the default is an HttpOnly + `SameSite=Strict` cookie the page script cannot read, but inside the real host the panel may run on an opaque-origin surface where the cookie is dropped outright (symptom: `bridge.token ok=true` followed by `cookie=absent` on every `/api/*`, a whole page of 401s). A `GET /github-console/bridge/token` behind the **same host fence** is the fallback, used by the client only after the cookie path fails, and the token lives in memory only (no `localStorage`, no DOM, no page global). Both paths write an audit row (`bridge.token` / `bridge.token-bearer`); a refusal records `bridge.reject` with presence and length only, never the value. See `docs/decisions/0008` §7.
-- **HTTP routes go through the host's trust fence** (since 0.10.1): every `/github-console/*` request except the market index asks `ctx.connection.requestRejection()` first — the host's Host/Origin allow-list defeats DNS rebinding and cross-site calls, an unauthenticated caller gets 401, and a rejection answers 403/401 without entering any business branch. `gh_status.bridge.admission` reports whether the fence is active (a host that mounts no `connection` service degrades to the bridge-token check and says so).
-- **The market index is anonymous on purpose**: `/github-console/market/index.json` skips the fence because the host-side market reader fetches it without a browser session, and the document is the same JSON the repository publishes — no secret.
+- **The bridge token has two transports** (fixed in 0.11.0): the default is an HttpOnly + `SameSite=Strict` cookie the page script cannot read, but inside the real host the panel may run on an opaque-origin surface where the cookie is dropped outright (symptom: `bridge.token ok=true` followed by `cookie=absent` on every `/api/*`, a whole page of 401s). A `GET /github-console/bridge/token` that **also requires WebServer route auth (`required`) + same-origin** is the fallback, used by the client only after the cookie path fails, and the token lives in memory only (no `localStorage`, no DOM, no page global). Both paths write an audit row (`bridge.token` / `bridge.token-bearer`); a refusal records `bridge.reject` with presence and length only, never the value. See `docs/decisions/0008` §7.
+- **Route admission goes through the host's WebServer route auth** (since 0.13.0): `/github-console/*` is registered with an `auth` selector — only the market index `/github-console/market/index.json` is `anonymous`; every other path (including `/api/*`, `/bridge`, `/bridge/token`, `/setup`) is `required`. The anonymous index still passes the host's Host/Origin source policy; `/api/*` still checks the bridge token first (HttpOnly cookie first, bearer fallback, constant-time comparison), and an unauthenticated private route is refused by the host before any business branch runs. `gh_status.bridge.admission` has only two values: `webServer` (WebServer mounted) or `none` (not mounted). The old `connection` fence compatibility branch was removed together with 0.2.x support (see `docs/decisions/0009`).
+- **The market index is anonymous on purpose**: `/github-console/market/index.json` is the only `anonymous` route in route auth because the host-side market reader fetches it without a browser session; it still passes the host's Host/Origin source policy, and the document is the same JSON the repository publishes — no secret.
 - The callback and setup routes are registered on the local web server only; no extra port is opened.
 - No error message contains credential material.
 - **One write gate**: `readOnly`, the capability check and the approval marker all sit on `gh.call()`, shared by tools and panel routes, so neither can bypass them; every write request, accepted or refused, is audited. **The two GraphQL faces this version adds (discussions, Projects v2) leave through the same exit** — there is no second outbound path.

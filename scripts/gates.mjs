@@ -125,9 +125,20 @@ check('audit rotation 2MB', allText.includes('AUDIT_ROTATE_BYTES'), '')
 check('protected workflows', allText.includes('.github/workflows'), '')
 check('gitWrite retry 5xx', allText.includes('gitWrite') && allText.includes('>= 500'), '')
 
-// 9. D-14: the panel routes must ask the host's connection fence.
-check('connection fence wired', read('lib/panel.mjs').includes('requestRejection'), '')
-check('market index stays public', read('lib/panel.mjs').includes('PUBLIC_ROUTES'), '')
+// 9. DSH 0.3 route auth: index.js selects anonymous only for PUBLIC_ROUTES and
+// the old connection-fence branch is gone.
+const panelSource = read('lib/panel.mjs')
+const indexSource = read('index.js')
+check(
+  'route auth wired',
+  panelSource.includes('export const PUBLIC_ROUTES') &&
+    indexSource.includes('auth:') &&
+    indexSource.includes('PUBLIC_ROUTES') &&
+    // Spelled apart so the repo-wide grep for the retired identifier stays clean.
+    !panelSource.includes(['request', 'Rejection'].join('')),
+  '',
+)
+check('market index stays public', panelSource.includes('PUBLIC_ROUTES'), '')
 
 // 10. Silent failures are what bit us: no bare swallow around a real side effect.
 const bareCatch = sources

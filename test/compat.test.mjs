@@ -24,20 +24,30 @@ const workspaceRegistry = { list: () => [] }
 const workingDirectory = { get: () => '/tmp' }
 const pluginMarket = { setIndexes: () => {}, listIndexes: () => [] }
 
-test('hostCompatible accepts the verified baseline 0.2.2-rc.5', () => {
-  assert.equal(hostCompatible('0.2.2-rc.5'), true)
+test('hostCompatible accepts 0.3.0-rc.1, the lower bound of engines.dsh', () => {
+  assert.equal(hostCompatible('0.3.0-rc.1'), true)
 })
 
-test('hostCompatible accepts 0.2.1, the lower bound of engines.dsh', () => {
-  assert.equal(hostCompatible('0.2.1'), true)
+test('hostCompatible accepts 0.3.x releases and prereleases above rc.1', () => {
+  for (const version of ['0.3.0-rc.2', '0.3.0', '0.3.1', '0.3.1-alpha.1']) {
+    assert.equal(hostCompatible(version), true, version)
+  }
 })
 
-test('hostCompatible rejects 0.2.0, which is below the engine range', () => {
+test('hostCompatible rejects 0.3.0 prereleases below rc.1', () => {
+  assert.equal(hostCompatible('0.3.0-alpha.1'), false)
+  assert.equal(hostCompatible('0.3.0-rc.0'), false)
+})
+
+test('hostCompatible rejects 0.2.x, which is no longer supported', () => {
+  assert.equal(hostCompatible('0.2.2-rc.5'), false)
+  assert.equal(hostCompatible('0.2.1'), false)
   assert.equal(hostCompatible('0.2.0'), false)
 })
 
-test('hostCompatible rejects 0.3.0-rc.1, which the upper bound must exclude', () => {
-  assert.equal(hostCompatible('0.3.0-rc.1'), false)
+test('hostCompatible rejects 0.4.x, which the upper bound must exclude', () => {
+  assert.equal(hostCompatible('0.4.0-rc.1'), false)
+  assert.equal(hostCompatible('0.4.0'), false)
 })
 
 test('hostCompatible rejects an empty or unreadable version', () => {
@@ -50,7 +60,7 @@ test('hostCompatible rejects an empty or unreadable version', () => {
 })
 
 test('the Electron layout is a version candidate even without DSH_INSTALL_DIR', () => {
-  // The Desktop main process carries no DSH_INSTALL_DIR (measured on 0.2.2-rc.5),
+  // The Desktop main process carries no DSH_INSTALL_DIR (measured on 0.3.0-rc.1),
   // so reporting "unknown" there was a real bug: the packaged CLI lives at
   // <resources>/app.asar/dsh and must be tried before giving up.
   const candidates = hostVersionCandidates({}, path.join('R:', 'resources'))

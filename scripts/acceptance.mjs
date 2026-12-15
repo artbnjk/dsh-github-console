@@ -11,8 +11,9 @@
  * credential; anything that would is kept out of this file on purpose.
  *
  * The A01 engine check runs a real semver judge instead of grepping for "<":
- * the range string looked right in the previous draft and still let 0.3.0-rc.1
- * through under the host's { includePrerelease: true } semantics.
+ * the range string looked right in the previous draft and still let 0.4.0-rc.1
+ * through without the "-0" upper bound under the host's { includePrerelease: true }
+ * semantics.
  */
 import fs from 'node:fs'
 import os from 'node:os'
@@ -25,7 +26,7 @@ import { checkSnapshot } from './tools-snapshot.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
 const EMPTY_DIR = path.join(root, 'test', 'no-such-plugin-dir')
-const ENGINE_RANGE = '>=0.2.1-0 <0.3.0-0'
+const ENGINE_RANGE = '>=0.3.0-rc.1 <0.4.0-0'
 
 function read(relative) {
   return fs.readFileSync(path.join(root, relative), 'utf8').replace(/^\uFEFF/, '')
@@ -145,12 +146,26 @@ async function checkA01() {
     return fail('package.json: peerDependencies must stay empty while engines.dsh exists')
   }
   const { impl, satisfies } = await loadSemver()
-  if (!satisfies('0.2.2-rc.5', range, { includePrerelease: true })) return fail(`baseline 0.2.2-rc.5 rejected by ${impl}`)
-  if (satisfies('0.3.0-rc.1', range, { includePrerelease: true })) return fail(`upper bound leaks 0.3.0-rc.1 (${impl})`)
+  for (const version of ['0.3.0-rc.1', '0.3.0']) {
+    if (!satisfies(version, range, { includePrerelease: true })) return fail(`lower bound rejects ${version} (${impl})`)
+  }
+  for (const version of ['0.4.0-rc.1', '0.4.0', '0.2.2-rc.5']) {
+    if (satisfies(version, range, { includePrerelease: true })) return fail(`range leaks ${version} (${impl})`)
+  }
 
   const compat = await import(pathToFileURL(path.join(root, 'lib', 'compat.mjs')).href)
-  if (compat.hostCompatible('0.2.2-rc.5') !== true) return fail("compat.hostCompatible('0.2.2-rc.5') should be true")
-  if (compat.hostCompatible('0.3.0-rc.1') !== false) return fail("compat.hostCompatible('0.3.0-rc.1') should be false")
+  for (const [version, expected] of [
+    ['0.3.0-rc.1', true],
+    ['0.3.0', true],
+    ['0.3.1', true],
+    ['0.3.0-alpha.1', false],
+    ['0.2.2-rc.5', false],
+    ['0.4.0', false],
+  ]) {
+    if (compat.hostCompatible(version) !== expected) {
+      return fail(`compat.hostCompatible('${version}') should be ${expected}`)
+    }
+  }
   const probed = compat.probeHost(completeCtx())
   if (probed.missing.length || probed.degraded.length) {
     return fail(`probeHost reports ${JSON.stringify(probed.missing)} on a complete ctx`)
@@ -170,7 +185,7 @@ async function checkA01() {
   if (!client.includes('宿主兼容')) return fail('client.js: no host-compatibility row on the status page')
   if (!client.includes("console.info('[github-console] client applied')")) return fail('client.js: missing the applied marker')
 
-  return pass(`range=${range} baseline=ok leak=blocked probe=ok judge=${impl}`)
+  return pass(`range=${range} lower=ok upper=blocked compat=ok probe=ok judge=${impl}`)
 }
 
 /* ---------------- A02 · D-02 ---------------- */

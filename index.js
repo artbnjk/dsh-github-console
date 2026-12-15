@@ -20,7 +20,7 @@ import { appendAudit, createGithub } from './lib/gh.mjs'
 import { createTransport } from './lib/http.mjs'
 import { createJobStore } from './lib/jobs.mjs'
 import { npmPublishState, publishWorkflowYaml } from './lib/npm.mjs'
-import { createPanel } from './lib/panel.mjs'
+import { createPanel, PUBLIC_ROUTES } from './lib/panel.mjs'
 import { connectionSnapshot, createProposals } from './lib/proposals.mjs'
 import { branchProtection, gitWrite, publishBranchOf, pushFiles, pushViaPullRequest } from './lib/publish.mjs'
 import { createTools } from './lib/tools.mjs'
@@ -164,6 +164,7 @@ export function apply(ctx, rawConfig, seams = {}) {
       webServer.register({
         kind: 'prefix',
         path: PREFIX,
+        auth: (request) => (PUBLIC_ROUTES.has(request.url.pathname) ? 'anonymous' : 'required'),
         handler: (request, response) => handlePanelHttp(request, response, new URL(request.url || '/', 'http://127.0.0.1')),
       }),
     )

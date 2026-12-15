@@ -1,7 +1,7 @@
 # 自测清单（SELF-TEST）
 
 给外部用户和发布前自查用。每步三段：**命令**（可复制）／**期望**（能一字不差对照的行）／**失败时怎么办**。
-跑完全部 12 步再提 release，跑不动的那一步连同命令输出一起贴进 issue。
+跑完全部 13 步再提 release，跑不动的那一步连同命令输出一起贴进 issue。
 
 约定：
 
@@ -12,7 +12,7 @@
 - 下面的命令都在**插件目录**（`~/…/dsh-github-console`）里执行，除非另注。
 - 任何一步都不需要、也不允许把令牌粘进命令或文档。
 
-完整环境参考（本次实测）：DSH `0.2.2-rc.5`、插件 `0.10.x`、Windows 11 / macOS / Linux 均可。
+完整环境参考：DSH `0.3.0-rc.1`、插件 `0.13.0`、Windows 11 / macOS / Linux 均可。
 
 ---
 
@@ -43,7 +43,7 @@ check passed
 i18n coverage ok
 ```
 ```
-versions consistent: 0.10.x (package/index/changelog/market)
+versions consistent: 0.13.0 (package/index/changelog/market)
 ```
 `npm test` 末段是 TAP 汇总，`# fail 0`、`# cancelled 0`；退出码 0。
 
@@ -52,7 +52,7 @@ versions consistent: 0.10.x (package/index/changelog/market)
 - `check.mjs` 报 `tools registered: N` 与 README/locale 不符 → 改文档与词典，不要改快照；
   报 `lib/xxx.mjs` 超过行数上限 → 拆模块，不要抬上限。
 - `check-i18n.mjs` 报 `MISSING` → 界面新文案没进 `locale/panel-en.json`；报 `UNUSED` → 词典里有死键，删掉。
-- `check-release.mjs` 报版本不一致 → 四处版本（package / index.js `PLUGIN_VERSION` / CHANGELOG / market 索引）不同步。
+- `check-release.mjs` 报版本不一致 → 四处版本（package / `lib/http.mjs` 的 `PLUGIN_VERSION` / CHANGELOG / market 索引）不同步。
 - 测试报 `spawn EPERM` → 少了 `--experimental-test-isolation=none`，不是代码问题。
 
 ## 2 总验收 `acceptance.mjs`
@@ -68,7 +68,7 @@ node scripts/acceptance.mjs --only A02
 **期望** 13 行 `Axx` 判定，`PASS` 之外只允许两类：
 
 ```
-A01 PASS range=>=0.2.1-0 <0.3.0-0 baseline=ok leak=blocked probe=ok
+A01 PASS range=>=0.3.0-rc.1 <0.4.0-0 lower=ok upper=blocked compat=ok probe=ok judge=semver@DSH-runtime
 A02 PASS tests=N fail=0 skipped=N flows=4/4 files=N
 A03 PASS tools=21/21 index.js=N lines lib=N modules
 A05 PASS bypassDefault=false route=direct:system-dns cases=7/7
@@ -102,9 +102,10 @@ A13 PASS dedupe=1/2 …
 
 **期望**
 
-- **宿主兼容**：`compat.version` = `0.2.2-rc.5`，`compat.supported` = `true`，`compat.degraded` = `[]`
+- **宿主兼容**：`compat.version` = `0.3.0-rc.1`，`compat.supported` = `true`，`compat.degraded` = `[]`
   （面板上显示「宿主兼容：是」）。
-  若宿主版本在 `engines.dsh` 区间外，插件会**拒绝加载**，状态页会是别的东西。
+  当前 `engines.dsh` 为 `>=0.3.0-rc.1 <0.4.0-0`（支持 0.3.0-rc.1 及 0.3.x，不支持 0.2.x，拒绝 0.4.x）；
+  若宿主版本在区间外，插件会**拒绝加载**，状态页会是别的东西。
 - **连接方式**：`auth.kind` 为 `app` / `oauth` / `pat` / `env` 之一，并显示账户名与 `auth.readOnly`。
 - **installation 匹配来源**：`installationMatch` ∈ `auto(repo)` / `pinned(manual)` / `single`；
   只装了一个安装时是 `single`，装了多个且按仓库解析出来时是 `auto(repo)`。
@@ -282,7 +283,7 @@ curl -s "http://127.0.0.1:<端口>/github-console/market/index.json"
 **命令**
 
 1. 打开插件面板，点右上角的「隐私：关」→ 变成「隐私：开」；
-2. 依次截图：状态页、发布页（带本地目录候选）、市场页、审计页；
+2. 依次截图：总览页、仓库页、讨论页、设置 → 发布与市场页（顺序见 `screenshots.json`）；
 3. 图片存到 `assets/screenshots/`，按 `screenshots.json` 的顺序命名。
 
 **期望**
@@ -396,15 +397,16 @@ gh_audit { "action": "list", "limit": 500 }
 3. 收件箱里按 `j` / `k`：PR 列表高亮上下移动，`Enter` 打开那一条；
 4. 在任意输入框里按 `j`：应该只打出一个字母，**不能**移动列表。
 
-**13.6 截图（0.11.0 已重拍 3 张）**
+**13.6 截图（当前 4 张，顺序见 `screenshots.json`）**
 
-0.11.0 的面板信息架构是 5 个视图（总览 / 仓库 / 收件箱 / 动态 / 设置）+ 4 个设置子页
-（连接方式 / 审批队列 / 发布与市场 / 审计）。`screenshots.json` 现在只列**重拍过的三张**：
+面板信息架构是 5 个视图（总览 / 仓库 / 收件箱 / 动态 / 设置）+ 4 个设置子页
+（连接方式 / 审批队列 / 发布与市场 / 审计）。`screenshots.json` 按顺序列出**当前四张**：
 
 | 文件 | 拍的是什么 |
 |---|---|
 | `01-overview.png` | 顶栏（版本/连接/只读闸门）+ **健康条四项** + 发现卡 + 总览卡 |
-| `02-repos.png` | 仓库视图与四个子页签（文件 / 分支与标签 / Issue·PR 看板 / 本地改动）——看板已是子页，不再是顶层页签 |
+| `02-repos.png` | 仓库视图与五个子页签（文件 / 分支与标签 / Issue·PR 看板 / 讨论 / 本地改动） |
+| `04-discussions.png` | 讨论页签：列表只读一页，开贴与删帖在工具面 |
 | `03-settings-publish.png` | 「发布与市场」降级为设置里的一页 + 首次进设置的引导卡 |
 
 **审计页有意不对外发**：它的每一行就是证据本身，`action` 里带真实 installation id
@@ -420,5 +422,5 @@ gh_audit { "action": "list", "limit": 500 }
 ## 附：一次完整自测的顺序
 
 第 1 → 2 步（不需要凭据，纯本地）→ 第 3 → 4 → 5 步（需要一个真实连接）→ 第 6 → 7 步（需要第二个安装与一个测试仓库）
-→ 第 8 → 9 步（需要发布权限）→ 第 10 → 11 步（截图与证据）→ 第 12 步（读数确认）。
+→ 第 8 → 9 步（需要发布权限）→ 第 10 → 11 步（截图与证据）→ 第 12 → 13 步（已知限制与面板自省读数确认）。
 把每步的「命令 + 期望行」原样贴进 issue，就是外部使用证据。

@@ -65,10 +65,10 @@ try {
 
 // Compatibility gate: the host evaluates engines.dsh with { includePrerelease:
 // true }, so an upper bound is the only thing that keeps the next minor out —
-// ">=0.2.1-rc.4 <0.3.0" would still admit 0.3.0-rc.1.
+// ">=0.3.0-rc.1 <0.4.0" would still admit 0.4.0-rc.1.
 const enginesRange = pkg.engines && pkg.engines.dsh
-if (typeof enginesRange !== 'string' || !/<\s*0\.3\.0-0\s*$/.test(enginesRange.trim())) {
-  problems.push(`package.json: engines.dsh needs the upper bound "<0.3.0-0" (got ${JSON.stringify(enginesRange)})`)
+if (typeof enginesRange !== 'string' || !/<\s*0\.4\.0-0\s*$/.test(enginesRange.trim())) {
+  problems.push(`package.json: engines.dsh needs the upper bound "<0.4.0-0" (got ${JSON.stringify(enginesRange)})`)
 } else {
   notes.push(`engines.dsh: ${enginesRange.trim()}`)
 }
@@ -80,7 +80,14 @@ try {
   if (typeof compat.hostCompatible !== 'function' || typeof compat.probeHost !== 'function') {
     problems.push('lib/compat.mjs: hostCompatible/probeHost missing')
   } else {
-    for (const [version, expected] of [['0.2.2-rc.5', true], ['0.3.0-rc.1', false]]) {
+    for (const [version, expected] of [
+      ['0.3.0-rc.1', true],
+      ['0.3.0', true],
+      ['0.3.1', true],
+      ['0.3.0-alpha.1', false],
+      ['0.2.2-rc.5', false],
+      ['0.4.0', false],
+    ]) {
       if (compat.hostCompatible(version) !== expected) {
         problems.push(`lib/compat.mjs: hostCompatible('${version}') should be ${expected}`)
       }
@@ -234,10 +241,11 @@ const LINE_LIMITS = {
   // one batch later, so the surface split instead: the bodies went to
   // lib/panel-routes.mjs and lib/panel-pages.mjs and this file shrank to 358.
   //
-  // The ceiling stays high on purpose — the margin is for the *fence* cluster
-  // that cannot live anywhere else (rejectionOf, PUBLIC_ROUTES, the bridge token
-  // transport, the `/api/*` credential check and the `usingApproval` wrapper,
-  // whose order is 0004 §6.1's invariant), not for route arms. A new route arm
+  // The ceiling stays high on purpose — the margin is for the route-admission
+  // cluster that cannot live anywhere else (PUBLIC_ROUTES, the host route auth
+  // selector wiring, the bridge token transport, the `/api/*` credential check
+  // and the `usingApproval` wrapper, whose order is 0004 §6.1's invariant), not
+  // for route arms. A new route arm
   // belongs in lib/panel-routes.mjs; if this file grows past the fence's own
   // needs, the split was wrong.
   'lib/panel.mjs': 700,

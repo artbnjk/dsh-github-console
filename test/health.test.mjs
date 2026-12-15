@@ -46,8 +46,8 @@ function healthyStatus(overrides = {}) {
   }
 }
 
-const HEALTHY_COMPAT = { version: '0.2.2-rc.5', supported: true, missing: [], degraded: [] }
-const HEALTHY_BRIDGE = { webAttached: true, admission: 'connection' }
+const HEALTHY_COMPAT = { version: '0.3.0-rc.1', supported: true, missing: [], degraded: [] }
+const HEALTHY_BRIDGE = { webAttached: true, admission: 'webServer' }
 const HEALTHY_AUDIT = { current: 1024, rotated: 0, total: 1024 }
 
 const itemOf = (report, key) => report.items.find((item) => item.key === key)
@@ -211,7 +211,7 @@ test('statusWithHealth asks gh.status once and keeps the four route fields', asy
   assert.equal(calls, 1)
   assert.equal(health.workspace.name, 'repo')
   assert.equal(health.compat.supported, true)
-  assert.equal(health.bridge.admission, 'connection')
+  assert.equal(health.bridge.admission, 'webServer')
   // The audit size is measured for real here (this machine's trail), so the
   // level is whatever it measures — what must hold is that it is a number and
   // never a quiet `ok` on a machine where the file could not be read.

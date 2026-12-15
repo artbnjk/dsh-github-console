@@ -21,7 +21,7 @@ DSH 的 **GitHub 控制台**：左侧栏一个面板，把仓库、Issue / PR / 
 - **连接方式 5 种**：GitHub App 安装、App 用户授权（OAuth 回调）、**设备码授权（Device Flow）**、个人访问令牌、环境变量。
 - 面板与工具面是同一批能力：两边都从唯一出口 `gh.call()` 出去，所以只读开关、能力校验与审计留痕对谁发起都一致。
 
-两份随包文档值得先看一眼：**`docs/SELF-TEST.md`** 是陌生人照着敲就能跑完的自测清单（13 步，每步「命令 / 期望 / 失败时怎么办」），**`CHANGELOG.md`** 的 0.12.0 条目逐条写了这一版改了什么、用哪条验收判定。
+两份随包文档值得先看一眼：**`docs/SELF-TEST.md`** 是陌生人照着敲就能跑完的自测清单（13 步，每步「命令 / 期望 / 失败时怎么办」），**`CHANGELOG.md`** 的 0.13.0 条目逐条写了这一版改了什么、用哪条验收判定。
 
 ## 图标与截图
 
@@ -242,9 +242,8 @@ http://127.0.0.1:<DSH 端口>/github-console/market/index.json
 
 ## 宿主兼容
 
-- `package.json` 的 `engines.dsh` 是 `">=0.2.1-0 <0.3.0-0"`：宿主用 `includePrerelease` 语义判定，所以 `0.2.2-rc.5` 通过、`0.3.0-rc.1` 被拒。
-- **0.3 发布后本插件会拒绝加载**——这是有意的取舍（装不上好过装坏了），届时 48 小时内出兼容版并标注。
-- 状态页「状态」卡多一行「**宿主兼容**」：显示当前宿主版本（如「兼容 0.2.2-rc.5」）或「宿主版本不在支持范围内：…」，并把缺失的宿主服务一并点名（`webServer` 缺失 = 面板路由没注册、`pluginMarket` 缺失 = 市场页降级、`credentials` 缺失 = 致命）。
+- `package.json` 的 `engines.dsh` 是 `">=0.3.0-rc.1 <0.4.0-0"`：支持 DSH `0.3.0-rc.1` 及 `0.3.x`，**不支持 `0.2.x`**，拒绝 `0.4.x`（含预发布）；`lib/compat.mjs` 的 `hostCompatible()` 按同样的 `includePrerelease` 语义判定。
+- 状态页「状态」卡多一行「**宿主兼容**」：显示当前宿主版本（如「兼容 0.3.0-rc.1」）或「宿主版本不在支持范围内：…」，并把缺失的宿主服务一并点名（`webServer` 缺失 = 面板路由没注册、`pluginMarket` 缺失 = 市场页降级、`credentials` 缺失 = 致命）。
 - 面板与 `gh_status.compat` 用的是同一套判定（`lib/compat.mjs`），不会出现「面板说兼容、宿主却拒绝加载」。
 
 ## 幂等：重试不重复建单
@@ -272,7 +271,7 @@ GitHub 没有服务端幂等键，所以这件事只能客户端尽力而为：
 npm test                            # 48 个文件、454 例（453 pass / 1 skipped；node --test，TAP 汇总）
 node scripts/check.mjs              # 工具数 21 / 版本 / 行数上限 / 导入方向 / 安全标记 + 工具快照
 node scripts/check-i18n.mjs         # t('…') 键 ↔ locale/panel-en.json，双向 MISSING/UNUSED（当前 478/478）
-node scripts/check-release.mjs      # package / PLUGIN_VERSION / CHANGELOG / market 索引版本一致（当前 0.12.0）
+node scripts/check-release.mjs      # package / PLUGIN_VERSION / CHANGELOG / market 索引版本一致（当前 0.13.0）
 node scripts/gates.mjs              # 22 项门禁（当前 22/22）
 node scripts/acceptance.mjs         # A01…A15 验收判定（FAIL 退出 1，SKIP 不退出）
 node scripts/commit-check.mjs       # 提交信息规范（本地无 git 时打印 SKIP(no-git)）
@@ -280,7 +279,7 @@ node scripts/commit-check.mjs       # 提交信息规范（本地无 git 时打�
 
 `npm run gate` 把上面七条串成一条（CI 的 `ci.yml` 跑的是同一组）。**沙箱 / Windows 注意**：`node --test` 直接跑会 `spawn EPERM`，必须带 `--experimental-test-isolation=none` 并显式列出测试文件——`npm test` 已经这样展开，手动跑单个文件时也要带上。
 
-模块地图（`index.js` 只做装配，233 行；业务都在 `lib/` 的 61 个模块里，各自只做一件事，下表是撑起结构的 30 个）：
+模块地图（`index.js` 只做装配，234 行；业务都在 `lib/` 的 61 个模块里，各自只做一件事，下表是撑起结构的 30 个）：
 
 | 模块 | 职责 |
 |---|---|
@@ -352,19 +351,19 @@ node scripts/commit-check.mjs       # 提交信息规范（本地无 git 时打�
 
 ## 已知偏差（诚实记录）
 
-- **三处行数上限相对方案表格上浮**：`lib/gh.mjs` 1680（0.10.1 为 D-14/D-15 上调 40 行，已登记）、`lib/idempotency.mjs` 370、`lib/destructive.mjs` 550（D6 之后实测 476/550，上限没有再动）。这些数字是「逐字迁移后的真实体量 + 余量」，不是新的目标值；上限只写在 `scripts/check.mjs` 的 `LINE_LIMITS` 里，调高必须连带说明理由。**`lib/discussions.mjs` 是这一版新增的一处**：340 → 380（实测 378），理由是两个新的常量文档加 `create` 要的分类查询，已在 `LINE_LIMITS` 旁边写明。**`lib/tools.mjs` 是反例**：41→18 之后文本反而变长（每个工具的 description 重写、`action` 分支展开），所以没有抬上限，而是按职责拆成 `lib/tools.mjs`(350) / `lib/tools-repo.mjs`(500) / `lib/tools-plugin.mjs`(340) 三个模块，三者共用同一个 `register`，审批包装与注册顺序因此不可能分叉。
+- **三处行数上限相对方案表格上浮**：`lib/gh.mjs` 1680（0.10.1 为 D-14/D-15 上调 40 行，已登记）、`lib/idempotency.mjs` 370、`lib/destructive.mjs` 550（D6 之后实测 476/550，上限没有再动）。这些数字是「逐字迁移后的真实体量 + 余量」，不是新的目标值；上限只写在 `scripts/check.mjs` 的 `LINE_LIMITS` 里，调高必须连带说明理由。**`lib/discussions.mjs` 是这一版新增的一处**：340 → 380（实测 378），理由是两个新的常量文档加 `create` 要的分类查询，已在 `LINE_LIMITS` 旁边写明。**`lib/tools.mjs` 是反例**：工具面历史 41→18 之后文本反而变长（每个工具的 description 重写、`action` 分支展开），所以没有抬上限，而是按职责拆成 `lib/tools.mjs`(350) / `lib/tools-repo.mjs`(500) / `lib/tools-plugin.mjs`(340) 三个模块，三者共用同一个 `register`，审批包装与注册顺序因此不可能分叉。
 - **D-09 只落配置与校验脚本**：本机没有 git，不跑 `changeset version`；版本四处一致靠 `scripts/check-release.mjs` 与人工步骤保证。
 - **D-10 的本地门禁是安全空转**：`SKIP(no-git)` 不算通过，真门禁在 CI（`commitlint` / `scripts/commit-check.mjs`）。
 - **面板普通写仍没有一次性 nonce**：`approval: 'panel-nonce'` 对 `/api/*` 的普通写仍然只是通道标记（`usingApproval('panel-nonce')` + `detail` 带 `via=panel`），靠同源路由 + 桥令牌（恒定时间比较）保护。**提案批准路径已经做实**：每条提案一个 nonce，服务端存 sha256、单次有效、`safeEqual` 常数时间比较、失败 5 次作废。两者不是一回事，别把 `app.ui.nonce`（切 tab 用）当安全 nonce。
-- **提案的执行入口还没接**：`proposals.execute()`（`approved → executing → done/failed`）已经实现并有测试，但调用它的 `gh_approvals` 工具属于工具面收敛那一批；现在面板批准只把提案转成 `approved`，不会自己发 GitHub 请求。
+- **提案的执行入口已接上**：`gh_approvals#approve` 已调用 `proposals.execute()`（`lib/tools.mjs`）；面板批准只把提案转成 `approved`，之后由该工具执行并返回结果。
 - **提案 nonce 只能在创建时拿到**：去重命中的提案不补发 nonce（补发等于让一个过期页面批掉一条你没在看的提案），要重新发起请先 `reject` 再建。
 
 ## 安全
 
 - 私钥、安装令牌、桥令牌只在 Host 侧；面板用同源 `/github-console/api/*` + `Authorization: Bearer`，无令牌返回 401，令牌比较是恒定时间（先 sha256 摘要再 `timingSafeEqual`）。
-- **桥令牌两种传输**（0.11.0 修正）：默认是 HttpOnly + `SameSite=Strict` 的 cookie，页面脚本读不到值；但真实宿主里面板可能跑在不透明源的表面上，cookie 会被直接丢弃（症状：`bridge.token ok=true` 之后每次 `/api/*` 都是 `cookie=absent`，整页 401）。因此新增一条**同样在宿主围栏之后**的 `GET /github-console/bridge/token` 作为兜底，客户端只在 cookie 路径失败后才用它，且令牌只存在内存里（不进 `localStorage`、不进 DOM、不进页面全局）。两条通道的取用都有审计行（`bridge.token` / `bridge.token-bearer`），被拒时记 `bridge.reject`（只记存在性与长度，不记值）。详见 `docs/decisions/0008` §7。
-- **HTTP 路由走宿主的信任围栏**（0.10.1 起）：除市场索引外，每个 `/github-console/*` 请求先问 `ctx.connection.requestRejection()`——宿主的 Host/Origin 白名单挡 DNS rebinding 与跨站调用，未认证调用者得 401，被拒时按 403/401 直接回绝、不进入业务分支。`gh_status.bridge.admission` 显示围栏是否生效（宿主没挂 `connection` 服务时降级为桥令牌校验并如实标注）。
-- **市场索引有意匿名**：`/github-console/market/index.json` 不过围栏，因为宿主侧的市场读取器抓取时不带浏览器会话；索引内容与仓库里那份 JSON 相同，不含任何秘密。
+- **桥令牌两种传输**（0.11.0 修正）：默认是 HttpOnly + `SameSite=Strict` 的 cookie，页面脚本读不到值；但真实宿主里面板可能跑在不透明源的表面上，cookie 会被直接丢弃（症状：`bridge.token ok=true` 之后每次 `/api/*` 都是 `cookie=absent`，整页 401）。因此新增一条**同样要求 WebServer route auth（`required`）+ 同源**的 `GET /github-console/bridge/token` 作为兜底，客户端只在 cookie 路径失败后才用它，且令牌只存在内存里（不进 `localStorage`、不进 DOM、不进页面全局）。两条通道的取用都有审计行（`bridge.token` / `bridge.token-bearer`），被拒时记 `bridge.reject`（只记存在性与长度，不记值）。详见 `docs/decisions/0008` §7。
+- **HTTP 路由准入走宿主 WebServer route auth**（0.13.0 起）：`/github-console/*` 注册时声明 `auth` 选择器——仅市场索引 `/github-console/market/index.json` 为 `anonymous`，其余（含 `/api/*`、`/bridge`、`/bridge/token`、`/setup` 等）全部 `required`。匿名索引仍受宿主 Host/Origin 来源检查；`/api/*` 仍先校验桥令牌（HttpOnly cookie 优先、Bearer 兜底，恒定时间比较），未认证的私密路由由宿主直接拒绝、不进入业务分支。`gh_status.bridge.admission` 只有两态：`webServer`（已挂载 WebServer）或 `none`（未挂载）。旧 `connection` 围栏兼容分支已随 0.2.x 支持一起移除（见 `docs/decisions/0009`）。
+- **市场索引有意匿名**：`/github-console/market/index.json` 是 route auth 里唯一的 `anonymous` 路由，因为宿主侧的市场读取器抓取时不带浏览器会话；但它仍受宿主 Host/Origin 来源检查，索引内容与仓库里那份 JSON 相同，不含任何秘密。
 - 回调与 setup 路由只在本机 webServer 上注册，不额外开端口。
 - 所有对外错误信息不含凭据原文。
 - **单一写闸门**：`readOnly`、能力校验与审批标记都在 `gh.call()` 这条出口上，工具与面板路由共用，无法绕过；每个写请求（成功或被拒）都写审计。**这一版新增的两个 GraphQL 面（讨论、Projects v2）也走同一个出口**，没有第二条出网路径。

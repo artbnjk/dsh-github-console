@@ -139,11 +139,16 @@
 | 通道 | 何时用 | 保护 | 审计 |
 |---|---|---|---|
 | HttpOnly cookie（N-01 原方案） | 默认 | 页面读不到值；`Path=/github-console`、`SameSite=Strict` | `bridge.token` |
-| 围栏 bearer（新增） | **只有在 cookie 路径已经失败之后** | 同一 `rejectionOf()` 宿主围栏（即宿主对浏览器会话的认证）；值只存在模块变量里，不进 `localStorage`、不进 DOM、不进全局 | `bridge.token-bearer` |
+| 宿主认证 bearer（新增） | **只有在 cookie 路径已经失败之后** | WebServer route auth（`required`）+ 同源：请求先经宿主对浏览器会话的认证与 Host/Origin 来源检查；值只存在模块变量里，不进 `localStorage`、不进 DOM、不进全局 | `bridge.token-bearer` |
 
-**为什么可以给**：`/bridge/token` 与 N-01 前的 window global 处于**同一条信任边界**——
-都要求请求先过宿主围栏。N-01 的收益（页面脚本读不到令牌）在 cookie 可用的宿主里仍然完整保留；
+**为什么可以给**：`/bridge/token` 仍要求宿主认证（WebServer route auth `required`）+ 同源，
+与 N-01 前的 window global 处于**同一条信任边界**——请求先过宿主认证与 Host/Origin 来源检查，
+才可能拿到令牌；审计只记存在性与长度，不记值。N-01 的收益（页面脚本读不到令牌）在 cookie 可用的宿主里仍然完整保留；
 在 cookie 不可用的宿主里，原方案的"收益"是零，而代价是产品不可用。
+
+> 0.13.0 起宿主侧准入统一由 WebServer route auth 执行：仅 `/github-console/market/index.json`
+> 为 `anonymous`（仍受 Host/Origin 来源检查），其余全部 `required`；旧 `connection.requestRejection`
+> 兼容分支已随 0.2.x 支持一起移除，见 `docs/decisions/0009`。
 
 **客户端顺序**（`client.js` 的 `makeApi`）：`/api/*` → 401 → 重取 `/bridge` 再试 →
 仍 401 → 取 `/bridge/token` 存进 `bridgeAuth.token` → 带 `Authorization: Bearer` 重试 →

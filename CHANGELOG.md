@@ -5,6 +5,63 @@ Format: one entry per released version, produced by changesets
 not run locally; `scripts/check-release.mjs` is what keeps the four copies of the
 version string in step until it is.
 
+> 历史说明：`0.12.0` 及更早条目保留当时的历史描述（旧围栏、`0.2.x` 引擎区间、41 工具、12 步等），
+> 当前状态以 `0.13.0` 及之后条目为准。
+
+## 0.13.0
+
+适配 DSH 0.3.0-rc.1（方案 B：面向 0.3.x，放弃 0.2.x）。
+
+### 变更
+
+- **引擎门槛**：`engines.dsh` 改为 `>=0.3.0-rc.1 <0.4.0-0`；`lib/compat.mjs` 的 `hostCompatible()` 接受 `0.3.0-rc.1` 及 0.3.x，拒绝 0.2.x、0.4.x 与低于 `0.3.0-rc.1` 的 0.3.0 预发布。
+- **WebServer 路由 `auth` 选择器**：`lib/panel.mjs` 导出唯一来源 `PUBLIC_ROUTES`（仅 `/github-console/market/index.json`）；`index.js` 注册 `/github-console` 路由时只有该精确路径为 `anonymous`，其余全部 `required`。匿名索引仍受宿主 Connection 的 Host/Origin 来源检查。
+- **移除旧围栏兼容分支**：删除依赖 `connection.requestRejection` 的 `connectionService()` / `rejectionOf()` / 旧 admission 分支，不再声称支持 0.2.1/0.2.2，不调用 `connection.admit`。
+- **`bridge.admission` 两态**：`gh_status.bridge.admission` 只见 `webServer`（已挂载 WebServer）或 `none`（未挂载）。
+- **测试与门禁同步**：`test/compat.test.mjs`、`test/connection.test.mjs`、`test/panel-attach.test.mjs`、`test/health.test.mjs` 与 `scripts/check.mjs`、`scripts/acceptance.mjs`（A01）、`scripts/gates.mjs`（第 9 组 route auth + market public，仍 22 条）按方案 B 更新。
+
+### 文档同步
+
+- 新增 `docs/decisions/0009-host-route-admission.md`（已采纳，0.13.0）；`docs/decisions/0008` §7 的旧 `rejectionOf()` 围栏描述改为 WebServer route auth（`required`）+ 同源，保留 cookie/bearer 顺序与诊断行规则，不改 N-01 历史证据叙述。
+- `README.md` / `README.en.md` 同步 0.13.0、新引擎区间、WebServer route auth、`bridge.admission` 两态、`gh_approvals#approve` 执行入口与实测数字；`SECURITY.md` 支持版本表改为 `0.13.x`；`docs/SELF-TEST.md` 同步 13 步、环境参考 0.3.0-rc.1 / 0.13.0、A01 示例输出与当前 4 张截图清单。
+- `market/index.json` 只同步 `version: 0.13.0` 与 `engines.dsh`；`source.commit` / `publishTimestamp` 保留旧发布值，未伪造新 SHA。
+- `test/client-render.test.mjs` 仅同步示例宿主版本号 `0.2.2-rc.5` → `0.3.0-rc.1`，不改断言逻辑。
+
+### 回读（本地门禁，WP3 实跑 + WP4 最终复核）
+
+| 命令 | 结果 |
+|---|---|
+| `node scripts/check-release.mjs` | `versions consistent: 0.13.0 (package/index/changelog/market)` |
+| `node scripts/check.mjs` | `check passed`；`tools registered: 21`；`tools snapshot: 21/21 identical`；`lib modules: 61`；`index.js 234/300` |
+| `node scripts/check-i18n.mjs` | `i18n coverage ok`（478/478） |
+| `node scripts/gates.mjs` | `22/22 gates passed`（route auth wired + market index stays public） |
+| `node scripts/acceptance.mjs` | A01–A09 / A11–A15 PASS，A10 `SKIP(no-git)`；`A02 tests=454 fail=0 skipped=1 flows=4/4 files=48`；`A03 tools=21/21 index.js=234 lines lib=61 modules` |
+| `node --test --experimental-test-isolation=none ...`（48 个文件） | `tests 454`、`pass 453`、`fail 0`、`skipped 1` |
+| `node scripts/tools-snapshot.mjs` | `tools snapshot: 21/21 identical` |
+
+### WP4 真机验收（DSH 0.3.0-rc.1）
+
+- **G1–G7 自动门禁**：`check passed`（工具 21、快照 21/21、lib 模块 61、`index.js` 234/300）；i18n 478/478；`check-release` 0.13.0；`gates` 22/22；`acceptance` A01–A09/A11–A15 PASS、A10 `SKIP(no-git)`；tests 454（pass 453 / skip 1 / fail 0）；`tools-snapshot` 21/21 identical。
+- **M1 重载与清单**：`set_bundle` disabled→enabled 后 `application=applied`；`list_bundles` 中 `dsh-github-console 0.13.0` `enabled=true`、无 `incompatible-version`、`rows` 含 `github-console`；`list_plugins` 中 `include:github-console` `enabled=true`、`fiberPhase=active`。
+- **M2 真实 `gh_status`**：`version: 0.13.0`；`compat.version: 0.3.0-rc.1`、`supported: true`、`missing`/`degraded` 为空；`bridge.webAttached: true`、`admission: webServer`；工具 21；`approval.asksFor` 23；`errors` 空。
+- **M3 匿名市场索引**：无 Cookie/Token `GET /github-console/market/index.json` 返回 HTTP 200、`application/json`、`format: 1`，匿名路由准入通过。**注意**：返回内容是本机凭据存储中旧的 `github-console/index` 缓存（`version: 0.12.0`、`engines: >=0.2.1-0 <0.3.0-0`），不是 0.13.0；WP4 保持只读且本轮未发布/未重新生成索引，未改凭据存储。这是本地缓存时效限制，不是 route auth 失败；发布时必须先提交代码，再用 `plugin_market#index` 重新生成索引并回读。
+- **M4 私密路由拒绝**：无登录态 `GET /github-console/api/status`、`/bridge`、`/bridge/token`、`/setup` 全部 HTTP 401；无登录态 `POST /api/status` 也 401；无匿名 200。
+- **M5 面板刷新**：刷新页面后侧栏「GitHub 控制台」、设置内同名分区与 `main` 面板均在；`gh_ui` 切换 5 视图（overview/inbox/repos/activity/settings）、repos discussions 页签、4 设置子页（conn/approve/publish/audit）均正常；DevTools 控制台刷新后输出 `[github-console] client applied`（`client.js:3469`），无 slot 注入失败；隐私模式截图 10 张本地留证（不上传插件包）。
+- **M6 市场挂载**：`plugin_market action=attach` 返回 `attached: true`、`added: true`、`verification.ok: true`、`total: 1`、`entries` 含 `dsh-github-console`，但 `defaultVersion: null`、`status: "different-version"`——原因是 M3 同一旧缓存（0.12.0），未达到 0.3.0-rc.1 兼容展示；测试后已移除 profile 的临时市场源，profile `cordis.patch.yml` SHA-256 与 WP0 基线逐字节一致。
+- **M7 来源检查**：伪造 `Host: evil.example` 与非法 `Origin`（`http://evil.example`、`null`）请求匿名市场索引均返回 HTTP 403。
+- **M8 只读 GitHub 冒烟**：`gh_repos list` 返回 `total=2/matched=2/returned=2`；`gh_issues list`（`artbnjk/dsh-github-console` limit 3）`returned=0`；无错误、无写操作。
+- **M9 恢复与不变量**：`readOnly=false` 与基线一致；profile 已还原为基线哈希；无测试残留；S1–S7 通过（`gh.mjs`/approval/destructive/tools*/creds/context/`client.js`/`cordis.patch.yml` 哈希未变；无新依赖/子进程；截图为隐私模式）。
+
+### 未验证 / 限制
+
+- 不再支持 DSH 0.2.x，不提供旧宿主回归承诺；`0.3.0-rc.1` 以外的 0.3.x 未真机验证；0.4.x 未验证且被引擎范围拒绝。
+- **仍未验证/未执行**：真实 GitHub 写、OAuth 授权流、审批卡、A07 / A12 人工项未执行；M3/M6 的市场索引来自本机旧的 `github-console/index` 本地缓存（0.12.0），发布时必须用 `plugin_market#index` 重新生成索引并回读。
+- **本轮未发布**：未提交、未推送、未打 tag、未执行 npm/Release/市场索引发布。当前 `market/index.json` 的 `source.commit` / `publishTimestamp` 仍是 0.12.0 的旧发布值，不能把当前仓库文件当作可直接发布的索引；发布时必须先提交代码，再用 `plugin_market#index` 重新生成索引并回读，确认新的 commit pin 与 `version/engines`。
+
+### 未改
+
+- 21 个工具名与 schema（快照 21/21 一致）、审批判定表、`gh.call()` 单一写闸门、凭据键与存储路径、审计路径/轮转、网络传输逻辑、客户端业务逻辑、`cordis.patch.yml` 配置键；运行时零第三方依赖，未引入 `child_process`。
+
 ## 0.12.0
 
 一版把工作树里积压的两轮收口一次交付的版本。
