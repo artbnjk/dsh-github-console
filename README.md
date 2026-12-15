@@ -21,7 +21,7 @@ DSH 的 **GitHub 控制台**：左侧栏一个面板，把仓库、Issue / PR / 
 - **连接方式 5 种**：GitHub App 安装、App 用户授权（OAuth 回调）、**设备码授权（Device Flow）**、个人访问令牌、环境变量。
 - 面板与工具面是同一批能力：两边都从唯一出口 `gh.call()` 出去，所以只读开关、能力校验与审计留痕对谁发起都一致。
 
-两份随包文档值得先看一眼：**`docs/SELF-TEST.md`** 是陌生人照着敲就能跑完的自测清单（13 步，每步「命令 / 期望 / 失败时怎么办」），**`CHANGELOG.md`** 的 0.13.0 条目逐条写了这一版改了什么、用哪条验收判定。
+两份随包文档值得先看一眼：**`docs/SELF-TEST.md`** 是陌生人照着敲就能跑完的自测清单（13 步，每步「命令 / 期望 / 失败时怎么办」），**`CHANGELOG.md`** 的 0.13.1 条目逐条写了这一版改了什么、用哪条验收判定。
 
 ## 图标与截图
 
@@ -268,10 +268,10 @@ GitHub 没有服务端幂等键，所以这件事只能客户端尽力而为：
 ## 测试与一致性
 
 ```bash
-npm test                            # 48 个文件、454 例（453 pass / 1 skipped；node --test，TAP 汇总）
+npm test                            # 48 个文件、455 例（454 pass / 1 skipped；node --test，TAP 汇总）
 node scripts/check.mjs              # 工具数 21 / 版本 / 行数上限 / 导入方向 / 安全标记 + 工具快照
 node scripts/check-i18n.mjs         # t('…') 键 ↔ locale/panel-en.json，双向 MISSING/UNUSED（当前 478/478）
-node scripts/check-release.mjs      # package / PLUGIN_VERSION / CHANGELOG / market 索引版本一致（当前 0.13.0）
+node scripts/check-release.mjs      # package / PLUGIN_VERSION / CHANGELOG / market 索引版本一致（当前 0.13.1）
 node scripts/gates.mjs              # 22 项门禁（当前 22/22）
 node scripts/acceptance.mjs         # A01…A15 验收判定（FAIL 退出 1，SKIP 不退出）
 node scripts/commit-check.mjs       # 提交信息规范（本地无 git 时打印 SKIP(no-git)）

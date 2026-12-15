@@ -12,7 +12,7 @@
 - 下面的命令都在**插件目录**（`~/…/dsh-github-console`）里执行，除非另注。
 - 任何一步都不需要、也不允许把令牌粘进命令或文档。
 
-完整环境参考：DSH `0.3.0-rc.1`、插件 `0.13.0`、Windows 11 / macOS / Linux 均可。
+完整环境参考：DSH `0.3.0-rc.1`、插件 `0.13.1`、Windows 11 / macOS / Linux 均可。
 
 ---
 
@@ -43,7 +43,7 @@ check passed
 i18n coverage ok
 ```
 ```
-versions consistent: 0.13.0 (package/index/changelog/market)
+versions consistent: 0.13.1 (package/index/changelog/market)
 ```
 `npm test` 末段是 TAP 汇总，`# fail 0`、`# cancelled 0`；退出码 0。
 

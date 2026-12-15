@@ -21,7 +21,7 @@ Panel: the **GitHub console** entry in the sidebar; the section with the same na
 - **Five connection kinds**: GitHub App installation, App user authorization (OAuth callback), **device-code authorization (Device Flow)**, personal access token, environment variable.
 - The panel and the tools are the same surface: both leave through the single exit `gh.call()`, so the read-only switch, the capability check and the audit row behave the same whoever starts the call.
 
-Two shipped documents are worth opening first: **`docs/SELF-TEST.md`** is a 13-step self-test a stranger can run verbatim (command / expected output / what to do when it fails), and **`CHANGELOG.md`** carries the item-by-item 0.13.0 entry that says what this version changed and which acceptance check proves it.
+Two shipped documents are worth opening first: **`docs/SELF-TEST.md`** is a 13-step self-test a stranger can run verbatim (command / expected output / what to do when it fails), and **`CHANGELOG.md`** carries the item-by-item 0.13.1 entry that says what this version changed and which acceptance check proves it.
 
 ## Icon and screenshots
 
@@ -268,10 +268,10 @@ The 21 tool names and schemas are locked verbatim by `test/fixtures/tools.snapsh
 ## Tests and consistency
 
 ```bash
-npm test                            # 48 files, 454 cases (453 pass / 1 skipped; node --test, TAP summary)
+npm test                            # 48 files, 455 cases (454 pass / 1 skipped; node --test, TAP summary)
 node scripts/check.mjs              # tool count 21, version, line ceilings, import direction, security markers, tool snapshot
 node scripts/check-i18n.mjs         # every t('…') key exists in locale/panel-en.json and nothing is unused (478/478 today)
-node scripts/check-release.mjs      # package / PLUGIN_VERSION / CHANGELOG / market index agree (0.13.0 today)
+node scripts/check-release.mjs      # package / PLUGIN_VERSION / CHANGELOG / market index agree (0.13.1 today)
 node scripts/gates.mjs              # 22 gates (22/22 today)
 node scripts/acceptance.mjs         # A01…A15 (FAIL exits 1, SKIP does not)
 node scripts/commit-check.mjs       # commit message rules (prints SKIP(no-git) on a machine without git)

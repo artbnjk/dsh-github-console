@@ -23,7 +23,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 import { createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync } from 'node:crypto'
-import { blake2b, hsalsa20, open, rawPublicKey, seal, secretbox, secretboxOpen } from '../lib/nacl-sealed.mjs'
+import { blake2b, hsalsa20, open, rawPublicKey, salsa20, seal, secretbox, secretboxOpen } from '../lib/nacl-sealed.mjs'
 
 const vectors = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'nacl-box-vectors.json'), 'utf8'))
 const hex = (value) => Buffer.from(value, 'hex')
@@ -67,6 +67,16 @@ test('BLAKE2b at the 24-byte digest length a seal uses', () => {
   // The digest length is a parameter, not a truncation: 24 bytes of a 64-byte
   // digest is a different value (RFC 7693 §2.5, byte 0 of the parameter block).
   assert.notEqual(blake2b(Buffer.from('abc'), 24).toString('hex'), blake2b(Buffer.from('abc'), 64).subarray(0, 24).toString('hex'))
+})
+
+test('salsa20 reads an 8-byte nonce without over-reading its backing buffer', () => {
+  const key = Buffer.alloc(32, 0x42)
+  const backing = new ArrayBuffer(64)
+  const nonceAtEnd = new Uint8Array(backing, 56, 8)
+  for (let i = 0; i < 8; i++) nonceAtEnd[i] = i
+  const expected = salsa20(key, Buffer.from(nonceAtEnd), 128).toString('hex')
+  assert.equal(salsa20(key, nonceAtEnd, 128).toString('hex'), expected)
+  assert.equal(salsa20(key, Buffer.from(backing, 56, 8), 128).toString('hex'), expected)
 })
 
 test('seal produces epk || box and open returns the plaintext', () => {

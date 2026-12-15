@@ -6,9 +6,35 @@ not run locally; `scripts/check-release.mjs` is what keeps the four copies of th
 version string in step until it is.
 
 > 历史说明：`0.12.0` 及更早条目保留当时的历史描述（旧围栏、`0.2.x` 引擎区间、41 工具、12 步等），
-> 当前状态以 `0.13.0` 及之后条目为准。
+> 当前状态以 `0.13.1` 及之后条目为准。
+
+## 0.13.1
+
+0.13.0 发布验收中暴露的 Linux/Node 22 稳定性修复与 OIDC 发布工作流调整。
+
+### 修复
+
+- **Salsa20 nonce 越界读取**：`lib/nacl-sealed.mjs` 的 `wordsOf()` 改为按 `count` 读取并校验视图片长度；`salsa20()` 只从 8 字节 nonce 读取 2 个 little-endian 32 位 word（8 字节），不再按 16 字节读取 `Buffer.from(nonce)`。修复 Linux/Node 22 缓冲池边界处 `ERR_BUFFER_OUT_OF_BOUNDS`（CI `test/nacl-sealed.test.mjs` 的 `seal handles the empty message and a 1-byte message`，`wordsOf` → `salsa20`）。
+- **回归测试**：`test/nacl-sealed.test.mjs` 新增 `salsa20 reads an 8-byte nonce without over-reading its backing buffer`，覆盖 8 字节 nonce 位于 backing buffer 尾部视图的情况；测试总数 454 → 455（pass 454 / skip 1 / fail 0）。
+
+### 发布工作流
+
+- `.github/workflows/publish.yml` 与 `lib/npm.mjs` 的 `publishWorkflowYaml()` 移除 `NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}` 注入，改走 npm Trusted Publisher + GitHub OIDC（`permissions.id-token: write`，npm >= 11.5.1），不再依赖 `NPM_TOKEN` secret；本地 workflow 与生成模板逐字一致。
+
+### 同步
+
+- 版本四处统一 `0.13.1`：`package.json`、`lib/http.mjs`（`PLUGIN_VERSION`）、`CHANGELOG.md`、`market/index.json`；README / README.en 当前版本与测试数（455 例，454 pass / 1 skipped）同步；`docs/SELF-TEST.md` 环境参考与示例版本同步 `0.13.1`。
+- `engines.dsh` 保持 `>=0.3.0-rc.1 <0.4.0-0`；21 工具、审批判定表、`gh.call()` 单一写闸门、凭据、审计、网络传输、客户端业务、零依赖与无 `child_process` 均未变。
+- `market/index.json` 的 `source.commit` / `publishTimestamp` 由发布后的 `plugin_market#index` 重新生成；此前不得手工伪造。
+
+### 本地验证（待发布回读同步到 Release/交付报告）
+
+- `node scripts/check-release.mjs`、`check.mjs`、`check-i18n.mjs`、`gates.mjs`、`acceptance.mjs`、全量测试（48 文件 / 455 例）与 `tools-snapshot` 全绿；`check` 保持 21 工具 / 21/21 快照 / 61 lib 模块 / `index.js 234/300`；i18n 478/478；gates 22/22；acceptance A01–A09、A11–A15 PASS，A10 `SKIP(no-git)`；测试 `pass 454 / fail 0 / skipped 1`。
+- 已知限制/未验证：0.2.x 不支持；0.4.x 未验证且被拒；0.3.0-rc.1 以外 0.3.x 未真机；真实 GitHub 写、OAuth、审批卡、A07/A12 人工项未执行。
 
 ## 0.13.0
+
+> 注：0.13.0 已发布 GitHub tag/Release（`5c1696a`）并附双资产，但 CI 在 Linux/Node 22 暴露 NaCl 越界读取且 npm 发布因旧鉴权返回 E404；npm 0.13.0 未发布，由 0.13.1 修复并完成 npm/市场索引发布。以上 0.13.0 回读条目保留当时历史。
 
 适配 DSH 0.3.0-rc.1（方案 B：面向 0.3.x，放弃 0.2.x）。
 
