@@ -130,6 +130,7 @@ test('an App connection takes the login from the installation and never asks /us
     { get: (name) => (name === 'credentials' ? fakeCredentials({
       'github-console/active': { kind: 'app' },
       'github-console/app': { appId: '1', pem: 'dummy-pem', owner: 'app-owner' },
+      // An org installation has no personal login: fall back to the App's owner.
       'github-console/install': { id: 2, account: '', permissions: {} },
     }) : null) },
     ghCfg,

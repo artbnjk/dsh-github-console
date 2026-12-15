@@ -8,11 +8,14 @@ body:
       value: |
         请先看 README 的「已知限制」：那里列出的都是**设计取舍**，不是漏做（例如不接收 webhook、
         不在本机执行 npm）。如果建议与那些取舍冲突，请直接说明为什么值得改。
+
+        **不要粘贴**令牌、私钥（`.pem` / `.key` / `.p12`）、`.env`、Cookie、`client_secret` 或任何真实仓库内容；
+        日志与示例里的本机绝对路径请替换成 `~/…`，真实仓库与账户写成 `<owner>/<repo>`。
   - type: textarea
     id: scenario
     attributes:
       label: 要解决的场景
-      description: 你在做什么事情时卡住了；越具体越好（哪个仓库、多大、什么权限）
+      description: 你在做什么事情时卡住了；越具体越好（仓库规模、权限范围即可，不要写真实仓库内容或凭据）
       placeholder: 我要给 20 个仓库批量加同一个 topic，现在得一个一个点
     validations:
       required: true

@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
-  - name: 安全问题请不要开 issue
+  - name: 安全问题请不要开 issue（私密报告）
     url: https://github.com/artbnjk/dsh-github-console/security/policy
-    about: 令牌泄露、越权写、审批绕过之类的问题请私下报告（见 SECURITY.md），公开 issue 会暴露利用细节。
+    about: 令牌泄露、越权写、审批绕过、凭据处理之类的问题请按 SECURITY.md 私下报告（仓库 Security 页 → Report a vulnerability），公开 issue 会暴露利用细节。
+  - name: Bug 报告 / 功能建议模板入口
+    url: https://github.com/artbnjk/dsh-github-console/issues/new/choose
+    about: 请选择 bug / feature 模板；模板只收集排查所需的环境、复现与脱敏后的输出，不要填写令牌、私钥、.env、Cookie、真实仓库内容或完整本机路径。

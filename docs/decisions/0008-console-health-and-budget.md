@@ -161,3 +161,10 @@
 **回归网**：`test/client-render.test.mjs` 的 “N-01 fallback” 用例把"cookie 被拒"的宿主复现出来，
 断言面板仍能渲染出状态与健康条；`test/connection.test.mjs` 断言 bearer 只能来自
 `/bridge/token` 且不得读 `localStorage` / `document.cookie`。
+
+> **F2（0.14.0）补充**：`POST /github-console/api/write-nonce` 与 11 条破坏性面板写的 nonce 校验
+> 都在宿主 WebServer route auth（`required`）+ 桥令牌校验**之后**执行（见 `docs/decisions/0011`）。
+> 桥令牌的 cookie/bearer 两种传输、401 早退与恒定时间比较顺序不变；未认证请求不会进入 nonce 服务、
+> 不会消耗 5 次失败上限。实时写审计行里的 `approval: 'panel-nonce'` 仍是通道标记，真实 nonce 证据是
+> 独立的 `panel.nonce-issued` / `panel.nonce-consumed` / `panel.nonce-reject` 行（服务端只存 sha256，
+> 审计不记 nonce 明文）。

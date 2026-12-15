@@ -698,6 +698,40 @@ README 那段必须把这两句分开写，别合并成「都撤不回来」（`
 
 ---
 
+### 2.1 F1 行能力字段（0.14.0，实现见 `lib/destructive.mjs` 与 `0010`）
+
+每行在判定表记录中新增 `preview`（只读预览文案）、`confirmPhrase`（`confirmName` 必须逐字等于的模板）、`undo`（`full | partial | manual | none`）与 `undoHint`（撤销/备份建议）。**ask 行仍是 confirm 行子集**：23 条 A 行全部要求 `confirm: true` 与 `confirmName`，由 `lib/tools-register.mjs` 统一入口强制。`gh_status.approval.asksFor` 仍为下方 §3.2 的 23 条，不因 preview/confirmName 改名或增减。
+
+| A 级行（`asksFor` 23 条） | confirmPhrase | undo | 说明摘要（`undoHint` 见代码与 0010） |
+|---|---|---|---|
+| `gh_actions#dispatch` | `owner/name` | `none` | workflow 已入队；本插件无 cancel 工具 |
+| `gh_actions#rerun` | `owner/name` | `none` | 已完成运行无法取消 |
+| `gh_batch:op=close` | 目标仓库列表 | `full` | 面板提案 5 分钟内可撤销，只重开 ok:true 项 |
+| `gh_batch:op=rerun` | 目标仓库列表 | `none` | 批量重跑不可撤销 |
+| `gh_discussions#close` | `owner/name` | `none` | 本插件无 reopen action，可到网页重开 |
+| `gh_discussions#delete` | `owner/name` | `none` | 无恢复端点，回复/作者/时间无法复原 |
+| `gh_gists#delete` | `gistId` | `none` | 无恢复端点，需留存内容手工重建 |
+| `gh_issues#label-delete` | `owner/name` | `none` | 重建只恢复标签本身，issue 关联丢失 |
+| `gh_issues#milestone-delete` | `owner/name` | `none` | 从所有 issue 摘除且编号不复用 |
+| `gh_issues#update:state=closed` | `owner/name` | `partial` | 可重开为 open，原 `state_reason` 不恢复 |
+| `gh_projects#remove` | `owner/name` | `partial` | 字段值随 item 消失，可用返回的 `fieldValues` 手工恢复 |
+| `gh_pulls#merge` | `owner/name` | `none` | GitHub 无 unmerge，需手工 revert + 新 PR |
+| `gh_pulls#revert` | `owner/name` | `none` | 产生新提交，再次 revert 非恢复原状 |
+| `gh_pulls#update-branch` | `owner/name` | `none` | 合并提交，无移动 ref 回旧 sha 的工具 |
+| `gh_releases#asset` | `owner/name` | `none` | 无删除 Release 资产工具 |
+| `gh_releases#create` | `owner/name` | `none` | 无删除 Release 工具，需网页删除 |
+| `gh_repos#delete` | `owner/name` | `none` | 无恢复端点，删除前先备份/镜像 |
+| `gh_repos#secret-delete` | `owner/name` | `none` | 值不可回传，只能凭留存值重建 |
+| `gh_repos#secret-set:overwrite=true` | `owner/name` | `none` | 覆盖销毁旧值且不可读回，先备份 |
+| `plugin_publish#publish` | `owner/repo` | `partial` | 文件可重发修正，Release/topic 需手工清理 |
+| `plugin_publish#resume` | `owner/repo` | `partial` | 只补未完成批次，Release/topic 需手工清理 |
+| `plugin_release#asset` | `owner/repo` | `none` | 无删除资产工具 |
+| `plugin_release#npm_publish` | `owner/repo` | `none` | npm 发布不可由本插件撤销；workflow 文件可写回 |
+
+C 级行的撤销补充：`gh_repos#branch-delete` / `tag-delete` 的结果返回被删 ref 的 `sha` 与 `undo` 记录（`branch-create`/`tag-create` 接受 40 位 sha 重建）；`variable-set`/`variable-delete`/`default-branch` 返回 `previous`；`thread-resolve` 用 `resolve:false` 撤销。不可撤销动作在**预览弹窗、工具描述与 README/README.en** 均明确标注，不假装可撤销。
+
+---
+
 ## 3 `gh_status.approval.asksFor` 的新展示形态
 
 ### 3.1 现状与问题

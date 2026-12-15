@@ -21,7 +21,7 @@ DSH 的 **GitHub 控制台**：左侧栏一个面板，把仓库、Issue / PR / 
 - **连接方式 5 种**：GitHub App 安装、App 用户授权（OAuth 回调）、**设备码授权（Device Flow）**、个人访问令牌、环境变量。
 - 面板与工具面是同一批能力：两边都从唯一出口 `gh.call()` 出去，所以只读开关、能力校验与审计留痕对谁发起都一致。
 
-两份随包文档值得先看一眼：**`docs/SELF-TEST.md`** 是陌生人照着敲就能跑完的自测清单（13 步，每步「命令 / 期望 / 失败时怎么办」），**`CHANGELOG.md`** 的 0.13.1 条目逐条写了这一版改了什么、用哪条验收判定。
+两份随包文档值得先看一眼：**`docs/SELF-TEST.md`** 是陌生人照着敲就能跑完的自测清单（13 步，每步「命令 / 期望 / 失败时怎么办」），**`CHANGELOG.md`** 的 0.14.0 条目逐条写了这一版改了什么、用哪条验收判定。
 
 ## 图标与截图
 
@@ -106,6 +106,10 @@ App 装在个人账号和一个组织下时，**不需要在面板里切来切�
 - **提案队列（面板）**：A 级动作可以先落成一条提案（`POST /github-console/api/proposals`），由人在面板里批准。提案账本 `proposals.ndjson` 与审计是两份文件：**账本写失败会阻塞**（`LEDGER_WRITE_FAILED`），审计写失败仍然只吞掉。nonce 只存 sha256、明文只在创建响应里返回一次；错 5 次提案作废；`GET /api/proposals` 与 `gh_approvals#list` 都**剥掉 nonce**。
 - **面板的「审批队列」页只能查看与拒绝**：`gh_approvals#approve` 与面板批准走的是同一条账本路径，而执行一条已批准提案需要创建提案时返回的明文 nonce——它只出现一次、不落盘、`list` 又剥掉，所以**没有任何界面能重放它**。这是 nonce 存储规则（0004 §6.3 第 2 点）的直接后果，不是遗漏：批准通道目前只有宿主审批卡与 `confirm: true` 两条，面板页因此明示「只能查看与拒绝」。
 - **Agent 不能自批**：`pending → executing` 一律抛 `PROPOSAL_NOT_APPROVED`。这是安全边界，不是可配置项。
+- **F1：先预览、再输入确认名（0.14.0）**：带 `confirm` 的写工具支持 `preview: true`（`dryRun: true` 为别名；`plugin_release#npm_publish` 的 `dryRun` 仍是让 workflow 跑 `npm publish --dry-run`，预览只用 `preview: true`）。预览只返回目标、影响面、撤销能力/备份建议与 `confirmName`，**不发 GitHub 请求、不触发审批、不写审计**。23 条 A 级动作执行时必须给 `confirm: true` + 精确的 `confirmName`（仓库类 `owner/name`、gist id、batch 目标仓库列表），缺失/不匹配在发请求与写审计前抛 `CONFIRM_NAME_REQUIRED` / `CONFIRM_NAME_MISMATCH`；审批卡文案显示确认对象。面板里的破坏性按钮同样先弹预览，展示影响面/是否可撤销，再要求输入确认名后才提交。
+- **F1 撤销边界（不夸大）**：工具内撤销仍只有 2 条提案动作（`gh_issues#update:state=closed` 部分、`gh_batch:op=close` 完整）；删除分支/标签是 C 级，结果会返回被删 ref 的 `sha` 与重建记录（`branch-create`/`tag-create` 接受 40 位 sha 重建）。删仓、删除/覆盖 Actions 密钥、合并 PR、删讨论/Gist、移项目条目、发布类等**不可撤销**的动作已在预览、工具描述和 `docs/decisions/0003 §2.1` 明确标注并给备份建议，不假装可撤销。
+- **F3：复杂度拆分与 git 解析边界（0.14.0）**：`lib/gh.mjs`/`lib/publish.mjs`/`lib/proposals.mjs` 的大块功能逐字拆到 `lib/gh-audit.mjs`/`lib/publish-release.mjs`/`lib/proposals-core.mjs` 并同名 re-export；`client.js` 由 `client-src/*.js` 确定性拼接（`node scripts/build-client.mjs`，`check.mjs` 校验逐字一致；运行时仍单文件、零新依赖）；新增 `test/git-edge-fixtures.test.mjs` 覆盖浅克隆/缺对象/submodule/symlink/CRLF/仅换行/单边 >2000 提交/idx v1·v2/OFS·REF delta/worktree，仍不调用 git 子进程，保持 `WORKSPACE_UNREADABLE` 不降级。
+- **F2：面板破坏性写一次性 nonce（0.14.0）**：11 条面板破坏性 POST 写路由（`repo/delete`、`repo/update`、`git/branch/delete`、`git/tag/delete`、`git/default-branch`、`pull/merge`、`issue/update` 的关闭、`workflows/dispatch`、`publish/run`、`npm/dispatch`、`release/asset`）在预览/确认名之后还要先调用 `POST /github-console/api/write-nonce` 取一次性 nonce（5 分钟 TTL、单次消费、失败 5 次作废；服务端只在内存存 sha256，绑定 method+route+最终 body 哈希+连接快照+桥身份；明文只返回一次）。校验顺序是「宿主 route auth → 桥令牌（401 在前，不消耗失败次数）→ nonce → confirmName → `gh.call()`」；缺失/错误/过期/重放/错 payload/错连接/错桥身份都零 GitHub 请求、零写审计行。`approval: 'panel-nonce'` 仍是旧通道标记，真实 nonce 证据是独立的 `panel.nonce-issued`/`panel.nonce-consumed`/`panel.nonce-reject` 审计行。普通低风险读写仍只靠同源 + 桥令牌，不要求 nonce。
 
 审批策略是 `never` 时破坏性动作一律被拒；无人值守场景请改用面板路径或开 `readOnly`。
 
@@ -264,14 +268,16 @@ GitHub 没有服务端幂等键，所以这件事只能客户端尽力而为：
 - `confirm`（必须为 `true`）：`gh_pulls#merge`、`gh_pulls#review`（`event` 为 `APPROVE` / `REQUEST_CHANGES` 时，`COMMENT` 不需要）、`gh_actions#rerun`、`gh_actions#dispatch`、`gh_batch`、`gh_releases#create`、`gh_releases#asset`、`gh_files#write`、`gh_issues#update`（**任何**更新都要，不只是关闭）、`gh_discussions#answer`、`gh_discussions#delete`、`gh_projects#set-field`、`gh_projects#remove`、`plugin_publish#publish`、`plugin_publish#resume`、`plugin_release#asset`、`plugin_release#npm_publish`。有审批通道时它是「这真是一次执行」的信号，没有审批通道时它是唯一的兜底确认。
 - `category` / `categoryId`（讨论开贴）：给一个，不要给两个；分类必填。
 - `project` / `itemId`（Projects v2）：`project` 是看板 URL 里的数字，`itemId` 是 `list` 返回的 `items[].id`（同一个 issue 在两个项目里是两个 item id）。
+- `preview` / `dryRun` / `confirmName`（F1）：`preview: true`（或 `dryRun: true`，`plugin_release#npm_publish` 除外）返回只读预览；23 条 A 级动作执行时必须给 `confirm: true` 与预览给出的 `confirmName`（仓库 `owner/name`、gist id 或 batch 目标仓库列表），否则在请求前拒绝。
 
 ## 测试与一致性
 
 ```bash
-npm test                            # 48 个文件、455 例（454 pass / 1 skipped；node --test，TAP 汇总）
-node scripts/check.mjs              # 工具数 21 / 版本 / 行数上限 / 导入方向 / 安全标记 + 工具快照
-node scripts/check-i18n.mjs         # t('…') 键 ↔ locale/panel-en.json，双向 MISSING/UNUSED（当前 478/478）
-node scripts/check-release.mjs      # package / PLUGIN_VERSION / CHANGELOG / market 索引版本一致（当前 0.13.1）
+npm test                            # 51 个文件、482 例（481 pass / 1 skipped；node --test，TAP 汇总）
+node scripts/build-client.mjs --check # client.js 与 client-src/*.js 拼接逐字一致（改客户端请改 client-src 后运行 build:client）
+node scripts/check.mjs              # 工具数 21 / 版本 / 行数上限 / 导入方向 / 安全标记 + 工具快照（当前 21/21）
+node scripts/check-i18n.mjs         # t('…') 键 ↔ locale/panel-en.json，双向 MISSING/UNUSED（当前 497/497）
+node scripts/check-release.mjs      # package / PLUGIN_VERSION / CHANGELOG / market 索引版本一致（当前 0.14.0）
 node scripts/gates.mjs              # 22 项门禁（当前 22/22）
 node scripts/acceptance.mjs         # A01…A15 验收判定（FAIL 退出 1，SKIP 不退出）
 node scripts/commit-check.mjs       # 提交信息规范（本地无 git 时打印 SKIP(no-git)）
@@ -279,7 +285,7 @@ node scripts/commit-check.mjs       # 提交信息规范（本地无 git 时打�
 
 `npm run gate` 把上面七条串成一条（CI 的 `ci.yml` 跑的是同一组）。**沙箱 / Windows 注意**：`node --test` 直接跑会 `spawn EPERM`，必须带 `--experimental-test-isolation=none` 并显式列出测试文件——`npm test` 已经这样展开，手动跑单个文件时也要带上。
 
-模块地图（`index.js` 只做装配，234 行；业务都在 `lib/` 的 61 个模块里，各自只做一件事，下表是撑起结构的 30 个）：
+模块地图（`index.js` 只做装配，234 行；业务都在 `lib/` 的 70 个模块里，各自只做一件事，下表是撑起结构的 39 个）：
 
 | 模块 | 职责 |
 |---|---|
@@ -299,8 +305,16 @@ node scripts/commit-check.mjs       # 提交信息规范（本地无 git 时打�
 | `lib/chunk.mjs` | 分批分区（≤250 文件 / ≤6 MiB，按目录聚合） |
 | `lib/assets.mjs` | tarball 打包与 Release 资产上传 |
 | `lib/install.mjs` | installation 解析（仓库 → 账号 → 硬指定）与按 id 的令牌缓存 |
-| `lib/approval.mjs` | `tools/pre-execute` 审批闸门与 `approval` 审计标记（判定在 `lib/destructive.mjs`） |
-| `lib/destructive.mjs` | 判定表本体：23 条 A / 27 条 C / 1 条继承，行是数据、一个循环生成 intent |
+| `lib/approval.mjs` | `tools/pre-execute` 审批闸门与 `approval` 审计标记（判定在 `lib/destructive.mjs`；preview 不弹卡、confirmName 未匹配不弹卡） |
+| `lib/destructive.mjs` | 判定表本体：23 条 A / 27 条 C / 1 条继承，行是数据、一个循环生成 intent；行携带 preview/confirmPhrase/undo/undoHint |
+| `lib/destructive-fields.mjs` / `lib/destructive-query.mjs` | F1 纯字段（values/undo 元数据/预览开关）与查询（rowFor/intentFor/confirmNameFor/previewForCall），无环无依赖 |
+| `lib/tool-confirm.mjs` / `lib/tool-kit.mjs` | F1 确认名校验（CONFIRM_NAME_REQUIRED/MISMATCH）与共享参数/拒绝文案 |
+| `lib/panel-nonce.mjs` / `lib/panel-confirm.mjs` | F2 一次性写 nonce 服务（哈希存储/TTL/单次/5 次作废/绑定材料）与面板确认名服务端校验 |
+| `lib/gh-audit.mjs` | F3 从 `lib/gh.mjs` 逐字拆出的审计路径/轮转/追加/读取/汇总（gh.mjs 同名 re-export） |
+| `lib/publish-release.mjs` | F3 从 `lib/publish.mjs` 逐字拆出的 topics/发布分支解析/Release 创建（publish.mjs 同名 re-export） |
+| `lib/proposals-core.mjs` | F3 从 `lib/proposals.mjs` 逐字拆出的常量/纯助手/connectionSnapshot（proposals.mjs re-export） |
+| `client-src/*.js` + `scripts/build-client.mjs` | F3 客户端源文件（9 个片段，260–674 行，登记行数上限）与零依赖确定性拼接；生成 `client.js`（3,768 行，单入口 bundle） |
+| `lib/refs-revert.mjs` | 从 `lib/refs.mjs` 逐字拆出的 `revertPull`（refs.mjs 原地 re-export） |
 | `lib/discussions.mjs` | 讨论的 GraphQL 文档与整形（列表 / 详情 / 评论 / 标答案 / 关闭 / 开贴 / 删帖） |
 | `lib/gists.mjs` | Gist 的五个 REST 端点与 `PAT_REQUIRED` 缺口 |
 | `lib/projects.mjs` | 仓库级 Projects v2 的 GraphQL 操作与字段值投影 |
@@ -324,7 +338,7 @@ node scripts/commit-check.mjs       # 提交信息规范（本地无 git 时打�
   已知边界：`bare` 仓库与没有工作树的目录**不校验**（无处可丢）；`skip-worktree` 条目（稀疏检出里未落盘的文件）**不视为删除**，`intent-to-add` 仍按真实改动报脏；②在遍历不到提交图时（浅克隆、缺对象、单边超 2000 提交）退回「sha 不等即脏」，因此**可能把「已提交但没推送」报脏**，只落后的分支不报脏；只读仓库根与各级 `.gitignore` 及 `.git/info/exclude`，**不读全局 excludesFile**，不支持 `.gitignore` 字符类（`[abc]`）；子模块目录不算未跟踪；**只有换行符（LF/CRLF）变化的改动视为干净**（`autocrlf=false` 的 git 会报脏）；不读 `.gitattributes`。
   绑定同样**不检查仓库是否可访问**：那需要一次 GitHub 请求，会把「设当前仓库」变成一次隐式外呼；可访问性由第一次真实调用去发现。
 - **个人仓库创建不在 API 内**：GitHub App 安装令牌结构上无法调用 `POST /user/repos`。请先建仓，或建空仓后让插件推送。
-- **不在本机执行 npm**：npm 发布通过 GitHub Actions + Trusted Publisher（OIDC）完成；本机没有任何 npm 调用，也不保存 npm 令牌。
+- **不在本机执行 npm**：npm 发布通过 GitHub Actions 完成；当前 0.14.0 仍使用短期 granular `NPM_TOKEN` Secret（2026-12-22 到期，需轮换或切回 Trusted Publisher/OIDC）；本机没有任何 npm 调用，插件本身不保存、不使用 npm 令牌。
 - 不自动提交第三方市场 PR：awesome-dsh-plugin 的条目录入仍需你提一次 PR（面板可生成条目字段）。
 - 不接收 webhook（本地无公网入口），收件箱是拉取式。
 - 体检只做静态读取：命中的密钥会阻断发布并给出行号。
@@ -354,7 +368,9 @@ node scripts/commit-check.mjs       # 提交信息规范（本地无 git 时打�
 - **三处行数上限相对方案表格上浮**：`lib/gh.mjs` 1680（0.10.1 为 D-14/D-15 上调 40 行，已登记）、`lib/idempotency.mjs` 370、`lib/destructive.mjs` 550（D6 之后实测 476/550，上限没有再动）。这些数字是「逐字迁移后的真实体量 + 余量」，不是新的目标值；上限只写在 `scripts/check.mjs` 的 `LINE_LIMITS` 里，调高必须连带说明理由。**`lib/discussions.mjs` 是这一版新增的一处**：340 → 380（实测 378），理由是两个新的常量文档加 `create` 要的分类查询，已在 `LINE_LIMITS` 旁边写明。**`lib/tools.mjs` 是反例**：工具面历史 41→18 之后文本反而变长（每个工具的 description 重写、`action` 分支展开），所以没有抬上限，而是按职责拆成 `lib/tools.mjs`(350) / `lib/tools-repo.mjs`(500) / `lib/tools-plugin.mjs`(340) 三个模块，三者共用同一个 `register`，审批包装与注册顺序因此不可能分叉。
 - **D-09 只落配置与校验脚本**：本机没有 git，不跑 `changeset version`；版本四处一致靠 `scripts/check-release.mjs` 与人工步骤保证。
 - **D-10 的本地门禁是安全空转**：`SKIP(no-git)` 不算通过，真门禁在 CI（`commitlint` / `scripts/commit-check.mjs`）。
-- **面板普通写仍没有一次性 nonce**：`approval: 'panel-nonce'` 对 `/api/*` 的普通写仍然只是通道标记（`usingApproval('panel-nonce')` + `detail` 带 `via=panel`），靠同源路由 + 桥令牌（恒定时间比较）保护。**提案批准路径已经做实**：每条提案一个 nonce，服务端存 sha256、单次有效、`safeEqual` 常数时间比较、失败 5 次作废。两者不是一回事，别把 `app.ui.nonce`（切 tab 用）当安全 nonce。
+- **F3 复杂度与 git 边界**：`client.js` 仍是宿主单入口 bundle（3,768 行），源在 `client-src/*.js` 并由 `scripts/build-client.mjs` 确定性拼接（改客户端请改源文件再构建，不要直接改 `client.js`）；`gh.mjs`/`publish.mjs`/`proposals.mjs` 用同名 re-export 保持调用方零改动。自研 git 解析新增浅克隆/缺对象/submodule/symlink/CRLF/仅换行/单边 >2000 提交/idx v1·v2/OFS·REF delta/worktree fixtures；仍不执行 git 子进程。submodule 内部文件不再误报 untracked；CRLF 工作树对 LF blob 视为干净（仅换行等价），新增换行仍算 modified；读不懂保持 `WORKSPACE_UNREADABLE`，不降级为干净或 no-git。
+- **面板写 nonce 覆盖 11 条破坏性 POST 路由，不是全部**：0.14.0（F2）为 `repo/delete`、`repo/update`、`git/branch/delete`、`git/tag/delete`、`git/default-branch`、`pull/merge`、`issue/update`（仅 state=closed）、`workflows/dispatch`、`publish/run`、`npm/dispatch`、`release/asset` 增加一次性 nonce（服务端内存只存 sha256、5 分钟 TTL、单次消费、失败 5 次作废，绑定 method+route+最终 body 哈希（排除 nonce）+连接快照+桥身份；缺失/错误/过期/重放全部零 GitHub 请求）。**其它低风险写/读与追加式写仍只靠宿主 route auth + 同源 + 桥令牌**，`approval: 'panel-nonce'` 仍是旧的通道标记，不等于 nonce 校验；`app.ui.nonce`（切 tab 用）与提案 nonce 更不是一回事。提案批准/撤销路径的 nonce 仍按 0004 独立工作。
+- **F1 撤销覆盖（真实范围）**：工具内提案撤销仍是 2 条 A 级动作（issue 关闭部分、batch 关闭完整）；`gh_repos#branch-delete`/`tag-delete` 是 C 级，结果返回 `sha` 与 `undo` 记录，可用 `branch-create`/`tag-create` 传 40 位 sha 重建；`variable-set`/`variable-delete`/`default-branch` 返回 `previous`；`thread-resolve` 可用 `resolve:false` 撤销。其余 A 级动作的预览与工具描述都标 `undo: none/partial/manual` 并给备份建议，不提供假撤销按钮。
 - **提案的执行入口已接上**：`gh_approvals#approve` 已调用 `proposals.execute()`（`lib/tools.mjs`）；面板批准只把提案转成 `approved`，之后由该工具执行并返回结果。
 - **提案 nonce 只能在创建时拿到**：去重命中的提案不补发 nonce（补发等于让一个过期页面批掉一条你没在看的提案），要重新发起请先 `reject` 再建。
 

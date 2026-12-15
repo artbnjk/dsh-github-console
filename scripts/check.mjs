@@ -38,6 +38,20 @@ try {
   problems.push(`client.js: ${error.message}`)
 }
 
+// F3-2 (0012): client.js is generated from client-src/*.js in filename order.
+// Hand edits to client.js are rejected; edit the fragments and rebuild.
+try {
+  const builder = await import(pathToFileURL(path.join(root, 'scripts', 'build-client.mjs')).href)
+  const assembled = builder.assembleClient()
+  if (assembled.text !== client.replace(/^\uFEFF/, '')) {
+    problems.push('client.js: differs from client-src/*.js concatenation (run node scripts/build-client.mjs)')
+  } else {
+    notes.push(`client.js: matches ${assembled.files.length} client-src fragments`)
+  }
+} catch (error) {
+  problems.push(`client.js concat: ${error.message}`)
+}
+
 const tools = [...host.matchAll(/^\s{4}name: '((?:gh|plugin)_[a-z_]+)'/gm)].map((match) => match[1])
 const unique = [...new Set(tools)]
 if (!unique.length) problems.push('index.js: no tool registrations found')
@@ -256,6 +270,10 @@ const LINE_LIMITS = {
   // lib/gh.mjs, and this module decides nothing about whether a request may
   // reach it.
   'lib/panel-routes.mjs': 640,
+  // F2 (0011): the one-shot write-nonce service and the confirm-name helper
+  // moved out of lib/panel-routes.mjs so the table stayed under its 640 ceiling.
+  'lib/panel-nonce.mjs': 240,
+  'lib/panel-confirm.mjs': 50,
   // D2 of the round-3 handoff, done in the F-12 batch because the table reached
   // 635/640 and the discussions arm needed the room: the market index builder
   // (47 lines) and the probe arm moved here. They are arm *bodies*, not a second
@@ -327,6 +345,32 @@ const LINE_LIMITS = {
   // list and the F-02a workspace default. It is a leaf (imports nothing) so the
   // two files cannot word the same refusal differently. Measured 40.
   'lib/tool-kit.mjs': 90,
+  // F3-1 (0.14.0) verbatim splits: gh.mjs → gh-audit.mjs, publish.mjs →
+  // publish-release.mjs, proposals.mjs → proposals-core.mjs (originals re-export;
+  // old ceilings unchanged). F3-2 splits client.js sources into client-src/*;
+  // client.js is the deterministic concatenation checked below.
+  'lib/gh-audit.mjs': 130,
+  'lib/publish-release.mjs': 120,
+  'lib/proposals-core.mjs': 200,
+  'client-src/00-prelude.js': 340,
+  'client-src/10-ui.js': 600,
+  'client-src/20-dialog.js': 150,
+  'client-src/30-repo.js': 560,
+  'client-src/40-console-state.js': 720,
+  'client-src/50-console-actions.js': 640,
+  'client-src/60-console-views-a.js': 620,
+  'client-src/70-console-views-b.js': 540,
+  'client-src/80-page-apply.js': 100,
+  'client.js': 3900,
+  // F1-2 split the confirmation-name guard out of lib/tools-register.mjs; F1-1/F1-2
+  // split the pure field helpers and table-query functions out of
+  // lib/destructive.mjs so its 550-line ceiling stayed untouched (0010).
+  'lib/tool-confirm.mjs': 60,
+  'lib/destructive-fields.mjs': 220,
+  'lib/destructive-query.mjs': 220,
+  // F1-4 moved revertPull() out of lib/refs.mjs (verbatim, re-exported from
+  // refs.mjs) when the recorded-sha undo fields pushed refs.mjs past 260.
+  'lib/refs-revert.mjs': 140,
   // F-04: branches, tags, branch protection and the default branch. Path builders
   // over gh.call() plus the two conditions the gate cannot judge (the default
   // branch and a protected branch may not be deleted). Measured 205.
@@ -579,7 +623,7 @@ if (/transport\.request\(/.test(read('index.js'))) {
 // package, and the graph stays acyclic.
 const libDir = path.join(root, 'lib')
 const libFiles = fs.existsSync(libDir) ? fs.readdirSync(libDir).filter((name) => name.endsWith('.mjs')).sort() : []
-const PURE_MODULES = new Set(['pure.mjs', 'compat.mjs', 'hosts.mjs', 'chunk.mjs', 'secure.mjs', 'idempotency.mjs', 'destructive.mjs', 'git-pack.mjs', 'git-diff.mjs', 'nacl-sealed.mjs'])
+const PURE_MODULES = new Set(['pure.mjs', 'compat.mjs', 'hosts.mjs', 'chunk.mjs', 'secure.mjs', 'idempotency.mjs', 'destructive.mjs', 'destructive-fields.mjs', 'destructive-query.mjs', 'git-pack.mjs', 'git-diff.mjs', 'nacl-sealed.mjs'])
 const edges = new Map()
 for (const file of libFiles) {
   const text = read(`lib/${file}`)
@@ -587,7 +631,13 @@ for (const file of libFiles) {
   const local = []
   for (const spec of specs) {
     if (spec.startsWith('node:')) continue
-    if (PURE_MODULES.has(file)) problems.push(`lib/${file}: the pure modules may only import node: (found ${spec})`)
+    if (PURE_MODULES.has(file)) {
+      // F1 (0010): a pure module may import another pure module in the set
+      // (destructive.mjs → destructive-query.mjs → destructive-fields.mjs);
+      // anything else — a runtime package or argv-driven code — is still refused.
+      const pureLocal = spec.startsWith('./') && PURE_MODULES.has(spec.slice(2))
+      if (!pureLocal) problems.push(`lib/${file}: the pure modules may only import node: or another pure module (found ${spec})`)
+    }
     if (!spec.startsWith('./') && !spec.startsWith('../')) {
       problems.push(`lib/${file}: runtime dependency on a package (${spec}) — the runtime must stay dependency-free`)
       continue

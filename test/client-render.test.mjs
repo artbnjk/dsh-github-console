@@ -586,3 +586,210 @@ test('the tab auto-load effect re-runs when the connection lands, not only when 
   assert.ok(statusAt > 0 && effectAt > 0, 'both the status state and the discussions branch must exist')
   assert.ok(statusAt < effectAt, 'the status state must be declared before the effect that lists it')
 })
+
+/* ---------------- F1-3: destructive preview + confirmName dialog ---------------- */
+
+async function openRepoGit(routes) {
+  const Page = loadClient({
+    ...BASE_ROUTES,
+    status: statusWithHealth(HEALTH),
+    repos: { total: 1, items: [{ fullName: 'o/n', owner: 'o', name: 'n', private: false, description: '', updatedAt: '' }] },
+    tree: { ref: 'main', return: 0, truncated: false, entries: [] },
+    git: {
+      record: { name: 'n', visibility: 'private', defaultBranch: 'main', archived: false },
+      branches: [],
+      tags: [],
+      creation: { allowed: false, kind: 'app', reason: '需要 PAT', remedy: '去连接方式设置' },
+    },
+    ...routes,
+  })
+  await React.mount(React.createElement(Page, null))
+  assert.equal(await React.click(React.getTree(), isTab('仓库')), true, 'the 仓库 tab must be clickable')
+  assert.equal(await React.click(React.getTree(), rowFor('o/n')), true, 'the repository row must be clickable')
+  assert.equal(await React.click(React.getTree(), isTab('分支与标签')), true, 'the 分支与标签 tab must be clickable')
+  await React.settle()
+  return Page
+}
+
+const PREVIEW_DELETE = (body) => ({
+  dryRun: true,
+  preview: true,
+  tool: body.tool,
+  action: body.action,
+  destructive: true,
+  level: 'A',
+  target: 'o/n',
+  impact: '删除仓库 o/n——不可恢复',
+  undo: { capability: 'none', hint: '删除前请先克隆备份' },
+  confirm: { required: true, nameRequired: true, confirmName: 'o/n' },
+  wouldSend: false,
+  audited: false,
+  approvalAsked: false,
+  notes: 'preview 只读',
+})
+
+const confirmNameInput = (node) =>
+  node.type === 'input' && /输入确认名/.test(String(node.props.placeholder || ''))
+
+test('F1-3: a destructive delete previews impact/undo, fetches a nonce, and submits only the typed confirmName', async () => {
+  const calls = []
+  await openRepoGit({
+    preview: (body) => {
+      calls.push(['preview', body])
+      return PREVIEW_DELETE(body)
+    },
+    'write-nonce': (body) => {
+      calls.push(['write-nonce', body])
+      return { nonce: 'nonce-abc123', method: 'POST', route: body.route, expiresAt: '2026-12-16T00:20:00.000Z', ttlMs: 300000 }
+    },
+    'repo/delete': (body) => {
+      calls.push(['repo/delete', body])
+      return { ok: true }
+    },
+  })
+  assert.equal(await React.click(React.getTree(), buttonWith('删除仓库…')), true, 'the delete entry must stay reachable')
+  assert.equal(await React.click(React.getTree(), buttonWith('确认删除仓库')), true, 'the warning step must lead to the preview dialog')
+  await React.settle()
+  const shown = React.text(React.getTree())
+  assert.match(shown, /确认破坏性操作/)
+  assert.match(shown, /删除仓库 o\/n——不可恢复/)
+  assert.match(shown, /不可撤销/)
+  assert.match(shown, /删除前请先克隆备份/)
+  assert.match(shown, /请输入确认名：o\/n/)
+  assert.equal(calls.filter((entry) => entry[0] === 'repo/delete').length, 0, 'no write before the user confirms')
+  assert.equal(calls.filter((entry) => entry[0] === 'write-nonce').length, 0, 'no nonce before the user confirms')
+  assert.deepEqual(calls[0], ['preview', { tool: 'gh_repos', action: 'delete', args: { owner: 'o', name: 'n' } }])
+
+  const confirmButton = () => React.query(React.getTree(), buttonWith('确认执行'))[0]
+  assert.equal(confirmButton().props.disabled, true, 'confirm must be disabled while the input is empty')
+  React.query(React.getTree(), confirmNameInput)[0].props.onChange({ target: { value: 'o/x' } })
+  await React.settle()
+  assert.equal(confirmButton().props.disabled, true, 'a wrong name must keep confirm disabled')
+  React.query(React.getTree(), confirmNameInput)[0].props.onChange({ target: { value: ' o/n ' } })
+  await React.settle()
+  assert.equal(confirmButton().props.disabled, false, 'a trimmed exact confirmName enables confirm')
+  assert.equal(await React.click(React.getTree(), buttonWith('确认执行')), true)
+  await React.settle()
+  const nonceCalls = calls.filter((entry) => entry[0] === 'write-nonce')
+  const writes = calls.filter((entry) => entry[0] === 'repo/delete')
+  const finalPayload = { owner: 'o', name: 'n', confirm: true, confirmName: 'o/n' }
+  assert.equal(nonceCalls.length, 1, 'exactly one write-nonce request after confirmation')
+  assert.equal(writes.length, 1, 'exactly one write after confirmation')
+  assert.deepEqual(nonceCalls[0][1], { route: '/github-console/api/repo/delete', body: finalPayload }, 'the nonce must bind the full route and final payload')
+  assert.deepEqual(writes[0][1], { ...finalPayload, nonce: 'nonce-abc123' }, 'the write must carry the one-time nonce')
+  const order = calls.map((entry) => entry[0])
+  assert.ok(order.indexOf('preview') < order.indexOf('write-nonce') && order.indexOf('write-nonce') < order.indexOf('repo/delete'), 'preview → write-nonce → write order')
+  assert.doesNotMatch(React.text(React.getTree()), /确认破坏性操作/, 'the dialog closes after the write succeeds')
+})
+
+test('F1-3: a server refusal keeps the dialog open with its error, and cancel closes it without writing', async () => {
+  const calls = []
+  await openRepoGit({
+    preview: (body) => {
+      calls.push(['preview', body])
+      return PREVIEW_DELETE(body)
+    },
+    'write-nonce': (body) => {
+      calls.push(['write-nonce', body])
+      return { nonce: 'nonce-abc123', method: 'POST', route: body.route, expiresAt: '2026-12-16T00:20:00.000Z', ttlMs: 300000 }
+    },
+    'repo/delete': (body) => {
+      calls.push(['repo/delete', body])
+      throw new Error('confirmName 必须是 "o/n"')
+    },
+  })
+  assert.equal(await React.click(React.getTree(), buttonWith('删除仓库…')), true)
+  assert.equal(await React.click(React.getTree(), buttonWith('确认删除仓库')), true)
+  await React.settle()
+  React.query(React.getTree(), confirmNameInput)[0].props.onChange({ target: { value: 'o/n' } })
+  await React.settle()
+  assert.equal(await React.click(React.getTree(), buttonWith('确认执行')), true)
+  await React.settle()
+  const afterError = React.text(React.getTree())
+  assert.match(afterError, /confirmName 必须是 "o\/n"/, 'the server error must be shown, not swallowed')
+  assert.match(afterError, /确认破坏性操作/, 'the dialog must stay open after a refusal')
+  assert.equal(calls.filter((entry) => entry[0] === 'write-nonce').length, 1)
+  assert.deepEqual(calls.filter((entry) => entry[0] === 'repo/delete')[0][1], { owner: 'o', name: 'n', confirm: true, confirmName: 'o/n', nonce: 'nonce-abc123' })
+  assert.equal(await React.click(React.getTree(), buttonWith('取消')), true, 'cancel must be clickable')
+  await React.settle()
+  assert.doesNotMatch(React.text(React.getTree()), /确认破坏性操作/, 'cancel closes the dialog')
+})
+
+test('F1-3: a preview without a confirmName fails closed and opens no dialog', async () => {
+  const calls = []
+  await openRepoGit({
+    preview: (body) => {
+      calls.push(['preview', body])
+      return { ...PREVIEW_DELETE(body), confirm: { required: false, nameRequired: false, confirmName: '' } }
+    },
+    'write-nonce': (body) => {
+      calls.push(['write-nonce', body])
+      return { nonce: 'nonce-abc123', method: 'POST', route: body.route, expiresAt: '2026-12-16T00:20:00.000Z', ttlMs: 300000 }
+    },
+    'repo/delete': (body) => {
+      calls.push(['repo/delete', body])
+      return { ok: true }
+    },
+  })
+  assert.equal(await React.click(React.getTree(), buttonWith('删除仓库…')), true)
+  assert.equal(await React.click(React.getTree(), buttonWith('确认删除仓库')), true)
+  await React.settle()
+  assert.match(React.text(React.getTree()), /预览没有返回确认名，操作已取消/)
+  assert.doesNotMatch(React.text(React.getTree()), /确认破坏性操作/)
+  assert.equal(calls.filter((entry) => entry[0] === 'repo/delete').length, 0)
+  assert.equal(calls.filter((entry) => entry[0] === 'write-nonce').length, 0)
+})
+
+test('F2: NONCE_EXPIRED keeps the dialog open with a clear hint and never silently fetches a second nonce', async () => {
+  const calls = []
+  await openRepoGit({
+    preview: (body) => {
+      calls.push(['preview', body])
+      return PREVIEW_DELETE(body)
+    },
+    'write-nonce': (body) => {
+      calls.push(['write-nonce', body])
+      return { nonce: 'nonce-expired', method: 'POST', route: body.route, expiresAt: '2026-12-16T00:20:00.000Z', ttlMs: 300000 }
+    },
+    'repo/delete': (body) => {
+      calls.push(['repo/delete', body])
+      throw Object.assign(new Error('nonce expired'), { code: 'NONCE_EXPIRED', status: 409 })
+    },
+  })
+  assert.equal(await React.click(React.getTree(), buttonWith('删除仓库…')), true)
+  assert.equal(await React.click(React.getTree(), buttonWith('确认删除仓库')), true)
+  await React.settle()
+  React.query(React.getTree(), confirmNameInput)[0].props.onChange({ target: { value: 'o/n' } })
+  await React.settle()
+  assert.equal(await React.click(React.getTree(), buttonWith('确认执行')), true)
+  await React.settle()
+  const shown = React.text(React.getTree())
+  assert.match(shown, /确认已过期，请关闭弹窗后重新点击并再次输入确认名/, 'the expiry hint must be clear and actionable')
+  assert.match(shown, /确认破坏性操作/, 'the dialog must stay open so the user can retry after re-confirming')
+  assert.equal(calls.filter((entry) => entry[0] === 'write-nonce').length, 1, 'no automatic silent nonce re-issue')
+  assert.equal(calls.filter((entry) => entry[0] === 'repo/delete').length, 1, 'no automatic replay of the write')
+})
+
+test('F2: a non-destructive append write still submits directly without write-nonce', async () => {
+  const calls = []
+  await openRepoGit({
+    'write-nonce': (body) => {
+      calls.push(['write-nonce', body])
+      return { nonce: 'should-not-be-used', method: 'POST', route: body.route, expiresAt: '2026-12-16T00:20:00.000Z', ttlMs: 300000 }
+    },
+    'git/tag/create': (body) => {
+      calls.push(['git/tag/create', body])
+      return { ok: true }
+    },
+  })
+  const tagInput = React.query(React.getTree(), (node) => node.type === 'input' && /新标签名/.test(String(node.props.placeholder || '')))[0]
+  assert.ok(tagInput, 'the tag name input must be visible')
+  tagInput.props.onChange({ target: { value: 'v1.0.1' } })
+  await React.settle()
+  assert.equal(await React.click(React.getTree(), buttonWith('创建标签')), true)
+  await React.settle()
+  assert.equal(calls.filter((entry) => entry[0] === 'write-nonce').length, 0, 'append writes must not request a nonce')
+  const creates = calls.filter((entry) => entry[0] === 'git/tag/create')
+  assert.equal(creates.length, 1)
+  assert.deepEqual(creates[0][1], { owner: 'o', name: 'n', tag: 'v1.0.1' })
+})

@@ -410,6 +410,18 @@ apply 时已有 `webServer` 的，`attachWeb` 在 apply 内同步跑完；晚挂
 
 ---
 
+### 6.4 F2 落地（0.14.0）：破坏性面板写的一次性 nonce
+
+`docs/decisions/0011-panel-write-nonce.md` 把本节 §6.1 的“标记式 panel-nonce”与真实一次性 nonce 的边界落地：
+
+- 11 条面板破坏性 POST 写路由（`repo/delete`、`repo/update`、`git/branch/delete`、`git/tag/delete`、`git/default-branch`、`pull/merge`、`issue/update` 仅 state=closed、`workflows/dispatch`、`publish/run`、`npm/dispatch`、`release/asset`）要求 `POST /github-console/api/write-nonce` 签发的一次性 nonce；
+- 服务端只存 sha256 哈希（内存，5 分钟 TTL，单次消费，失败 5 次作废），绑定 method + route + 规范化 body 哈希（排除 nonce 字段）+ `connectionSnapshot(await gh.resolveAuth())` + 桥身份哈希；
+- **顺序不变量保持**：`lib/panel.mjs` 的 `/api/*` 桥令牌校验（401 早退）在前，`lib/panel-routes.mjs` 的 nonce 校验在后，未认证请求不消耗 nonce 尝试次数；
+- `approval: 'panel-nonce'` 仍是 `usingApproval('panel-nonce', …)` 写审计行的通道标记（`via=panel`），与真实 nonce 的 `panel.nonce-issued` / `panel.nonce-consumed` / `panel.nonce-reject` 审计行区分开；
+- 拒绝（`NONCE_REQUIRED` / `NONCE_INVALID` / `NONCE_EXPIRED`）发生在 `gh.call()` 之前：零 GitHub 请求、零写审计行；低风险读/追加写不要求 nonce。提案批准/撤销的 §6.3 / §7 nonce 不变。
+
+---
+
 ## 7 撤销语义（G-06）
 
 > 本节只定**撤销**这一件事。「某个动作能不能撤销」的唯一判据是 `0003` §2 的撤销能力矩阵，

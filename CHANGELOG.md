@@ -6,11 +6,62 @@ not run locally; `scripts/check-release.mjs` is what keeps the four copies of th
 version string in step until it is.
 
 > 历史说明：`0.12.0` 及更早条目保留当时的历史描述（旧围栏、`0.2.x` 引擎区间、41 工具、12 步等），
-> 当前状态以 `0.13.1` 及之后条目为准。
+> 当前状态以 `0.14.0` 及之后条目为准。
+
+## 0.14.0
+
+F1–F4 统一为 0.14.0 一个版本发布（基于 0.13.1：DSH 0.3 适配已发布基线）。本版把破坏性动作防护、面板写一次性 nonce、复杂度拆分与 git 边界 fixtures、成熟度文档/CI 合并交付；不修改已发布的 0.13.0/0.13.1 tag。
+
+### F1：预览 / 确认名 / 撤销边界
+
+- 新增 `docs/decisions/0010-destructive-preview-and-undo.md`，更新 `0002` §9、`0003` §2.1。
+- write-capable 工具 schema 增加 `preview` / `dryRun` / `confirmName`；`preview: true`（`dryRun` 为别名，`plugin_release#npm_publish` 保留 workflow dry-run 语义）返回只读预览（目标/影响面/撤销能力/确认名），不发 GitHub 请求、不触发审批、不写审计。
+- 23 条 A 级动作执行必须 `confirm: true` + 精确 `confirmName`（仓库 `owner/name`、gist id、batch 目标仓库列表），缺失/错误在请求与审计前抛 `CONFIRM_NAME_REQUIRED` / `CONFIRM_NAME_MISMATCH`；审批门未匹配不弹卡、审批卡文案带确认名；提案回放自动补确认名。
+- 拆除守上限：`lib/destructive-fields.mjs`、`lib/destructive-query.mjs`、`lib/tool-confirm.mjs`、`lib/refs-revert.mjs`（`destructive.mjs` 355/550，旧上限未抬）。
+- 撤销边界：`branch-delete`/`tag-delete` 返回 `sha` + `undo` 重建记录，`branch-create`/`tag-create` 支持 40 位 sha 重建；不可撤销动作在预览/工具描述/README/0003 明确标注。
+- 面板新增只读 `POST /github-console/api/preview`；破坏性按钮先展示影响面/是否可撤销，再输入确认名；服务端校验 `confirm: true + confirmName`，桥令牌模型不变。
+
+### F2：面板破坏性写一次性 nonce
+
+- 新增 `docs/decisions/0011-panel-write-nonce.md`，更新 `0004` §6.4、`0008` §7 补充。
+- 新增 `lib/panel-nonce.mjs`（215/240）与 `lib/panel-confirm.mjs`（26/50）；`lib/panel-routes.mjs` 620/640。
+- 11 条面板破坏性 POST 写路由（`repo/delete`、`repo/update`、`git/branch/delete`、`git/tag/delete`、`git/default-branch`、`pull/merge`、`issue/update` 仅 state=closed、`workflows/dispatch`、`publish/run`、`npm/dispatch`、`release/asset`）要求 `POST /github-console/api/write-nonce` 签发的一次性 nonce；服务端内存只存 sha256、5 分钟 TTL、单次消费、失败 5 次作废，绑定 method+route+规范化 body 哈希（排除 nonce）+连接快照+桥身份哈希。
+- **顺序不变量**：桥令牌校验在 nonce/确认名/审批标记之前；未认证 401 不消耗失败次数；缺失 `NONCE_REQUIRED`、错误/重放/错绑定 `NONCE_INVALID`、过期 `NONCE_EXPIRED`、非白名单 `NONCE_ROUTE_NOT_ALLOWED`；拒绝零 GitHub 请求、零写审计行。`approval: 'panel-nonce'` 旧通道标记与 `panel.nonce-*` 真实 nonce 审计行区分。
+- 客户端 `confirmedWrite` 每次确认重新取 nonce 绑定最终 payload；`NONCE_EXPIRED` 等显示清晰提示且不自动静默重取/重放；cookie/bearer 不变。
+
+### F3：复杂度拆分与 git 解析边界
+
+- F3-1 逐字拆分并同名 re-export（旧上限未抬）：`lib/gh.mjs` 1603/1680 + `lib/gh-audit.mjs` 78/130；`lib/publish.mjs` 743/850 + `lib/publish-release.mjs` 76/120；`lib/proposals.mjs` 541/700 + `lib/proposals-core.mjs` 133/200；`lib/` 共 70 模块。
+- F3-2 新增 `docs/decisions/0012-client-module-split.md`；核对 DSH 0.3 单入口 bundle 加载能力后，采用零依赖确定性源码拼接：`client-src/*.js` 9 片段（60–675 行，登记上限）→ `scripts/build-client.mjs` → `client.js` 3768/3900，`check.mjs` 强制逐字一致；保持防御式 apply/逐槽 try、`client applied` 标记、无 `useSyncExternalStore`、隐私模式与 TDZ。
+- F3-3 新增 `test/git-edge-fixtures.test.mjs`（9 例）与 `writePack(..., { idxVersion: 1 })`：覆盖 pack idx v1/v2 + OFS/REF delta、截断 idx v1 `GIT_UNREADABLE`、linked worktree、submodule gitlink、`core.symlinks=false`、CRLF/仅换行、浅克隆、缺失对象、单边 >2000 提交大历史；零 `child_process`，保持 `{dirty,checked}` / `WORKSPACE_DIRTY` / `WORKSPACE_UNREADABLE` / 未检查四态。修正 `git-untracked` gitlink 目录误报与 `git-status` CRLF size 分支（size 不同仍走 `blobMatches`）；`0007` 增补 §7。
+
+### F4：成熟度建设
+
+- 更新 `.github/ISSUE_TEMPLATE/{bug,feature,config}.yml` 与 `pull_request_template.md`：当前版本占位、脱敏提醒、门禁/无凭据/无新依赖/契约更新/不重写 tag 清单。
+- `SECURITY.md`：支持 `0.14.x`、GitHub Security Advisory 私密渠道、尽力响应不承诺 SLA、不宣称第三方审计；npm 现状如实写明当前 `NPM_TOKEN` 短期 granular secret（2026-12-22 到期，计划切 Trusted Publisher/OIDC；插件不保存/不使用 npm 令牌）。
+- `.github/workflows/ci.yml` 补 `node scripts/gates.mjs` 步骤并把 Acceptance 名称改为 A01..A15。
+- `docs/SELF-TEST.md` 保持 13 步：补 F1/F2 自测、13.7 干净 profile 冷安装演练步骤与证据模板、13.8 发布节奏与数字守护。
+
+### 版本与文档同步
+
+- 版本四处统一 `0.14.0`：`package.json`、`lib/http.mjs`（`PLUGIN_VERSION`）、`CHANGELOG.md`、`market/index.json`；`market/index.json` 的 `source.commit` / `publishTimestamp` 在发布后由 `plugin_market#index` 重生成（发布前不手工伪造）。
+- 工具数仍 21、快照 21/21、`asksFor` 23；`engines.dsh` 保持 `>=0.3.0-rc.1 <0.4.0-0`（0.2.x 不支持；0.4.x 拒绝）；单一 `gh.call()` 写闸门、审批/凭据/审计、零第三方运行时依赖与无 `child_process` 不变。
+- README / README.en / SECURITY / SELF-TEST / 决策 0002/0003/0004/0007/0008/0010/0011/0012 统一为 0.14.0 口径；历史 0.13.1 及更早条目保留。
+
+### 本地验证（发布前）
+
+- 六条门禁：`check.mjs` check passed（21 工具 / 快照 21/21 / 70 lib 模块 / `index.js 234/300` / `client.js` 与 9 个 `client-src` 片段一致）；`check-i18n.mjs` 497/497；`check-release.mjs` versions consistent: 0.14.0；`gates.mjs` 22/22；`acceptance.mjs` A01–A15（A10 `SKIP(no-git)`，A07/A12 人工说明，A02 `tests=482 fail=0 skipped=1 files=51`，A03 `tools=21/21 index.js=234 lib=70`，A15 `capability=23/23`）；全量测试 51 文件 / 482 例（481 pass / 1 skipped / 0 fail）；`build-client.mjs --check` identical（9 files, 3768 lines, sha256=d4bc2b970a65）。
+- 真机（DSH 0.3.0-rc.2）：重载 applied；gh_status version 0.14.0、compat.supported=true、asksFor 23；匿名市场索引 200；私密路由无登录态全 401（含 write-nonce/preview POST）；刷新页面后侧栏/面板可用，隐私模式截图留证。
+- 未验证项：Linux CI 以本次提交在 GitHub Actions 的运行结果为准；干净 profile 冷安装未执行；真实 GitHub 写/OAuth/审批卡/A07/A12、真实浏览器逐一弹窗点击、真实 git 仓库上的浅克隆/worktree 未执行；0.2.x 不支持、0.4.x 未验证且拒绝。
+
+### 发布注意
+
+- npm 发布走 GitHub Actions `publish.yml`（`NPM_TOKEN` secret，短期 granular token；2026-12-22 到期，发布前需确认有效或轮换/切 Trusted Publisher/OIDC）；发布后回读 npm `dist-tags.latest` 与 `dist.attestations` 1–5 分钟。
+- Release 双资产：`dsh-github-console-0.14.0.tgz` 与 `dsh-github-console.tgz`；市场索引提交后用 `plugin_market#index` 重生成并回读。
 
 ## 0.13.1
 
-0.13.0 发布验收中暴露的 Linux/Node 22 稳定性修复与 OIDC 发布工作流调整。
+0.13.0 发布验收中暴露的 Linux/Node 22 稳定性修复与 npm 发布鉴权调整。
 
 ### 修复
 
@@ -19,7 +70,8 @@ version string in step until it is.
 
 ### 发布工作流
 
-- `.github/workflows/publish.yml` 与 `lib/npm.mjs` 的 `publishWorkflowYaml()` 移除 `NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}` 注入，改走 npm Trusted Publisher + GitHub OIDC（`permissions.id-token: write`，npm >= 11.5.1），不再依赖 `NPM_TOKEN` secret；本地 workflow 与生成模板逐字一致。
+- `.github/workflows/publish.yml` 与 `lib/npm.mjs` 的 `publishWorkflowYaml()` 采用 GitHub Actions Secret `NPM_TOKEN` 作为 npm 鉴权回退：短期 granular token（仅 `dsh-github-console`、Read and write、Bypass 2FA、7 天有效，2026-12-22 到期；后续发布前需轮换或切回 Trusted Publisher），保留 `actions/setup-node` 的 `registry-url` 与 `permissions.id-token: write` 用于 provenance 签名；发布步骤注入 `NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}`；`test/npm.test.mjs` 断言该注入、`id-token: write` 与 registry-url；本地 workflow 与生成模板逐字一致。npm Trusted Publisher 因 npmjs 侧旧 token 过期、OIDC 交换返回 package-not-found 且 2FA 确认未完成，后续可切回无 token 的 OIDC。
+- 发布回读：GitHub tag/Release `v0.13.1` 与双资产（`dsh-github-console-0.13.1.tgz` / `dsh-github-console.tgz`）；npm `latest=0.13.1` 且 `dist.attestations.provenance` 存在；`market/index.json` 发布后由 `plugin_market#index` 重新生成并提交，匿名路由返回 0.13.1 + 新 engines；Linux CI `check` success（run 49535702604）；npm publish 工作流 success（run 49535702128）。
 
 ### 同步
 

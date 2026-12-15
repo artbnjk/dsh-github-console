@@ -116,7 +116,7 @@ test('label-delete is A, and the issues that lose the label are read before it g
     // the answer put it back.
     { method: 'GET', match: `${REPO}/issues/7`, reply: { body: { number: 7, labels: [], title: 't', state: 'open' } } },
   ])
-  const args = { action: 'label-delete', owner: 'me', name: 'plugin', label: 'bug', confirm: true }
+  const args = { action: 'label-delete', owner: 'me', name: 'plugin', label: 'bug', confirm: true, confirmName: 'me/plugin' }
 
   // The card: a delete whose undo cannot restore the tagging is asked about.
   const decision = gate.decide({ name: 'gh_issues', arguments: args })
@@ -212,7 +212,7 @@ test('milestone-delete is A, and it says how many issues were detached', async (
     { method: 'GET', match: `${REPO}/milestones/1`, reply: { body: milestone({ open_issues: 2, closed_issues: 1 }) } },
     { method: 'DELETE', match: `${REPO}/milestones/1`, reply: { status: 204, body: null } },
   ])
-  const args = { action: 'milestone-delete', owner: 'me', name: 'plugin', milestone: 1, confirm: true }
+  const args = { action: 'milestone-delete', owner: 'me', name: 'plugin', milestone: 1, confirm: true, confirmName: 'me/plugin' }
   assert.equal(gate.decide({ name: 'gh_issues', arguments: args }).kind, 'ask')
 
   const gone = await tool('gh_issues').execute(args)

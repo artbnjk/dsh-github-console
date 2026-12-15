@@ -12,11 +12,11 @@
 - 下面的命令都在**插件目录**（`~/…/dsh-github-console`）里执行，除非另注。
 - 任何一步都不需要、也不允许把令牌粘进命令或文档。
 
-完整环境参考：DSH `0.3.0-rc.1`、插件 `0.13.1`、Windows 11 / macOS / Linux 均可。
+完整环境参考：插件 `0.14.0`、DSH `0.3.0-rc.1` 或 `0.3.x`（支持区间 `>=0.3.0-rc.1 <0.4.0-0`；当前运行时为 `0.3.0-rc.2`）、Windows 11 / macOS / Linux 均可。
 
 ---
 
-## 1 三道门禁：一致性 / i18n / 单元测试
+## 1 本地门禁：一致性 / i18n / 版本 / gates / 单元测试
 
 **命令**
 
@@ -24,6 +24,7 @@
 node scripts/check.mjs
 node scripts/check-i18n.mjs
 node scripts/check-release.mjs
+node scripts/gates.mjs
 npm test
 ```
 
@@ -43,7 +44,10 @@ check passed
 i18n coverage ok
 ```
 ```
-versions consistent: 0.13.1 (package/index/changelog/market)
+versions consistent: 0.14.0 (package/index/changelog/market)
+```
+```
+22/22 gates passed
 ```
 `npm test` 末段是 TAP 汇总，`# fail 0`、`# cancelled 0`；退出码 0。
 
@@ -53,6 +57,7 @@ versions consistent: 0.13.1 (package/index/changelog/market)
   报 `lib/xxx.mjs` 超过行数上限 → 拆模块，不要抬上限。
 - `check-i18n.mjs` 报 `MISSING` → 界面新文案没进 `locale/panel-en.json`；报 `UNUSED` → 词典里有死键，删掉。
 - `check-release.mjs` 报版本不一致 → 四处版本（package / `lib/http.mjs` 的 `PLUGIN_VERSION` / CHANGELOG / market 索引）不同步。
+- `gates.mjs` 报某项 `FAIL` → 不要绕过或改阈值：按失败项修复不变量（单写闸门、路由准入、工具数、客户端 apply 等）。
 - 测试报 `spawn EPERM` → 少了 `--experimental-test-isolation=none`，不是代码问题。
 
 ## 2 总验收 `acceptance.mjs`
@@ -65,7 +70,7 @@ node scripts/acceptance.mjs
 node scripts/acceptance.mjs --only A02
 ```
 
-**期望** 13 行 `Axx` 判定，`PASS` 之外只允许两类：
+**期望** 15 行 `Axx` 判定（A01–A15），`PASS` 之外只允许两类：
 
 ```
 A01 PASS range=>=0.3.0-rc.1 <0.4.0-0 lower=ok upper=blocked compat=ok probe=ok judge=semver@DSH-runtime
@@ -102,8 +107,8 @@ A13 PASS dedupe=1/2 …
 
 **期望**
 
-- **宿主兼容**：`compat.version` = `0.3.0-rc.1`，`compat.supported` = `true`，`compat.degraded` = `[]`
-  （面板上显示「宿主兼容：是」）。
+- **宿主兼容**：`compat.version` = 当前宿主版本（例如 `0.3.0-rc.1` 或 `0.3.0-rc.2`，必须在 `engines.dsh` 区间内），
+  `compat.supported` = `true`，`compat.degraded` = `[]`（面板上显示「宿主兼容：是」）。
   当前 `engines.dsh` 为 `>=0.3.0-rc.1 <0.4.0-0`（支持 0.3.0-rc.1 及 0.3.x，不支持 0.2.x，拒绝 0.4.x）；
   若宿主版本在区间外，插件会**拒绝加载**，状态页会是别的东西。
 - **连接方式**：`auth.kind` 为 `app` / `oauth` / `pat` / `env` 之一，并显示账户名与 `auth.readOnly`。
@@ -142,6 +147,60 @@ A13 PASS dedupe=1/2 …
 - 返回 `APPROVAL_UNAVAILABLE` 说明当前会话没有审批通道（例如在后台任务里跑）；这是 fail-closed 的正常结果，
   请在**交互会话**里重试。
 - 审计里出现了写行 → 这是缺陷，请把 `gh_audit` 的那几行贴进 issue（脱敏后）。
+
+### 4.1 只读预览与确认名（0.14.0 / F1）
+
+以下第 3、4 步是**拒绝路径**（应在发任何 GitHub 请求前被拒），不要真的对真实仓库执行删除/合并；真实删除/合并/覆盖密钥等 A 级动作不在普通自测里演练。
+
+**命令**
+
+1. 对 Agent 说：`gh_repos action=delete owner=<owner> name=<repo> preview: true`（或同义别名 `dryRun: true`）；
+2. 对 Agent 说：`gh_audit limit=5`；
+3. 对 Agent 说：`gh_repos action=delete owner=<owner> name=<repo> confirm: true`（故意不带 `confirmName`）；
+4. 再对 Agent 说：`gh_repos action=delete owner=<owner> name=<repo> confirm: true confirmName=<错误的名字>`；
+5. 打开面板里任意破坏性按钮（例如分支/标签删除、仓库设置里的删除），点到预览弹窗为止，**不确认**（或只在测试仓库里完成输入名称确认）。
+
+**期望**
+
+- 第 1 步返回只读预览对象：`dryRun: true` / `preview: true`、`destructive: true`、`level: "A"`、`target`、`impact`、`undo`、`confirm.confirmName`，以及 `wouldSend: false`、`audited: false`、`approvalAsked: false`；
+  它**不向 GitHub 发请求、不弹审批卡、不写审计**（第 2 步 `gh_audit` 与预览前一致）；
+- 第 3 步缺少确认名被拒：错误码 `CONFIRM_NAME_REQUIRED`，不发出任何 GitHub 请求、不写审计；
+- 第 4 步确认名不匹配被拒：错误码 `CONFIRM_NAME_MISMATCH`，同样零请求、零审计；
+- 第 5 步面板先展示预览（影响面、是否可撤销、备份建议），必须输入与目标逐字一致的确认名（仓库 `owner/name` 或资源名）后才能提交；取消或输入错误时不发送写请求；
+- 0.14.0 起 11 条破坏性面板写路由另需一次性 nonce（见 4.2）；其它普通写仍只有通道标记 `panel-nonce`，同源 + 桥令牌 + 宿主 route auth 模型未变。
+
+**失败时怎么办**
+
+- 预览就发出了写请求、弹了审批卡或写了审计 → 属缺陷，请把工具返回与 `gh_audit` 脱敏行贴进 issue（不要贴真实令牌、私钥或真实仓库内容）。
+- 缺少或写错 `confirmName` 竟然执行了 → 立即停止，不要在真实仓库重试，按 `SECURITY.md` 私下报告。
+- 面板跳过预览直接提交、或不输入确认名就能提交 → 记录版本与隐私模式截图，对照 `docs/decisions/0010` 提 issue。
+
+### 4.2 面板破坏性写一次性 nonce（0.14.0 / F2）
+
+以下只在测试 profile / 测试仓库或本地夹具上演练；拒绝路径应在发任何 GitHub 请求前返回。不要把真实 nonce 值贴进 issue/日志。
+
+**命令**
+
+1. 对 Agent 说：`gh_audit action="panel.nonce" limit=10`，先确认当前有无记录；
+2. 在面板里打开一个破坏性按钮（如测试仓库的删除分支/仓库设置），完成预览并输入确认名后取消（不应产生 nonce 或写请求）；若在测试仓库实际确认提交，观察成功后 `gh_audit` 是否出现 `panel.nonce-issued` 与 `panel.nonce-consumed`；
+3. 用测试脚本（带当前会话桥凭据，勿打印值）向 `/github-console/api/repo/delete` 直接 POST 不带 `nonce` 的体，期望 400 `NONCE_REQUIRED`；
+4. 向 `/github-console/api/write-nonce` 用同一最终 body 取 nonce 后提交一次（成功或业务错误），再用同一 nonce 重放一次，期望 400 `NONCE_INVALID`（重放）且无第二次 GitHub 写请求；
+5. 等 5 分钟后再用旧 nonce，或修改最终 body 后提交，期望 `NONCE_EXPIRED` / `NONCE_INVALID`；
+6. 无桥凭据直接请求上述路由（带或不带 nonce），期望 401（桥令牌在 nonce 之前），随后用有效凭据与未用过 nonce 仍可用；
+7. 普通低风险读/追加写（如 `POST /github-console/api/status`、`git/tag/create`）不带 nonce 仍正常工作。
+
+**期望**
+
+- 服务端只在内存保存 nonce 的 sha256；TTL 5 分钟、单次消费、失败 5 次作废；绑定 method+route+最终 body 哈希（排除 nonce）+连接快照+桥身份；
+- 缺失/错误/重放/过期/错 payload/错连接/错桥身份全部被拒且**零 GitHub 写请求**（只有 `panel.nonce-reject` 拒绝审计行，不产生写审计行）；
+- 成功提交产生 `panel.nonce-issued` / `panel.nonce-consumed` 审计，写审计行仍带旧通道标记 `approval: 'panel-nonce'`（两者独立，均不含 nonce 明文）；
+- 未认证请求先 401，不消耗 nonce 失败次数；低风险读写不回归。
+
+**失败时怎么办**
+
+- 无 nonce 仍写成功、或重放/过期 nonce 仍写成功 → 立即停止并私下报告安全问题，附版本与脱敏响应；
+- 普通读/追加写被要求 nonce → 记录路由与版本，对照 `docs/decisions/0011` 提 issue；
+- 审计出现 nonce 明文或令牌/私钥 → 停止并私下报告，切勿贴原文。
 
 ## 5 只读降级（`readOnly: true`）
 
@@ -223,7 +282,7 @@ A13 PASS dedupe=1/2 …
   再看是不是命中了敏感文件名（`.env*`、`*.pem|key|p12`、`id_rsa*`、`credentials.json`）。
 - 执行位丢了：本机是 Windows 时 `chmod` 语义受限，用 `git update-index --chmod=+x` 之类的办法确认源目录里真有执行位。
 
-## 8 npm 发布：GitHub Actions + OIDC
+## 8 npm 发布：GitHub Actions（当前 `NPM_TOKEN` secret，计划切 Trusted Publisher/OIDC）
 
 **命令**
 
@@ -240,16 +299,17 @@ npm view <包名>@<版本> dist.attestations --json
 **期望**
 
 - `dist-tags.latest` = 刚发的 `<版本>`；
-- `dist.attestations` 非空（有 `url` 与 provenance），证明是 OIDC 令牌签发而不是本机令牌上传；
-- 本机没有任何 npm 令牌：`npm whoami` 不该是这一步的前提，插件也不读 `NODE_AUTH_TOKEN`。
+- `dist.attestations` 非空（有 `url` 与 provenance），由 `id-token: write` 与 npm 签发流程产生；
+- **当前口径**：`publish.yml` 通过 GitHub Actions Secret `NPM_TOKEN` 鉴权（短期 granular token，仅 `dsh-github-console`、Read and write、Bypass 2FA，**2026-12-22 到期**；计划切换 npm Trusted Publisher/OIDC）；
+  **插件本身不保存、不使用 npm 令牌**，本机不执行 `npm publish`、不读取 `NODE_AUTH_TOKEN`；不要在命令、日志、文档里写 token 值；
 - 首个版本是例外：npm 无法给还不存在的包挂 trusted publisher，首版需人工发一次（或用仓库 secret 发），
-  之后的版本才走无令牌 OIDC。
+  之后的版本才走无令牌 OIDC（当前尚未切换成功）。
 
 **失败时怎么办**
 
 - `dist-tags.latest` 还是旧版本：等 1–5 分钟再查，最多轮询几次；同时看 run 日志里的 `npm publish` 结尾。
-- `attestations` 为空：run 没有 `id-token: write` 权限，或包的 trusted publisher 没配成这个仓库的 `publish.yml`。
-- run 红：用 `gh_actions_log` 看 step 日志尾部，通常是版本号已存在（幂等：同版本会跳过而不是报错）。
+- `attestations` 为空：run 没有 `id-token: write` 权限，或 npm 侧未完成 provenance/发布鉴权配置；对照 `publish.yml` 与 run 日志排查。
+- run 红：用 `gh_actions_log` 看 step 日志尾部；常见原因是版本号已存在（幂等：同版本会跳过而不是报错）或 `NPM_TOKEN` 已过期/缺失（2026-12-22 到期，届时轮换 secret 或切 OIDC）。
 
 ## 9 市场索引：生成、pin 到提交、可读
 
@@ -337,7 +397,7 @@ sed -n '/## 已知限制/,/^## /p' README.md
 下面每一条都是有意为之：提 issue 时请说明为什么值得改，而不是当成 bug。
 
 - **个人仓库创建不在 API 内**：App 安装令牌结构上不能调 `POST /user/repos`，先建仓或建空仓再让插件推送。
-- **不在本机执行 npm**：发布走 GitHub Actions + Trusted Publisher（OIDC），本机零 npm 调用、零 npm 令牌。
+- **不在本机执行 npm**：发布走 GitHub Actions；当前通过仓库 Secret `NPM_TOKEN`（短期 granular token，2026-12-22 到期，计划切 Trusted Publisher/OIDC），本机与插件零 npm 调用、零 npm 令牌保存/使用。
 - **不自动提交第三方市场 PR**：awesome-dsh-plugin 的条目仍需你提一次 PR（面板可生成字段）。
 - **不接收 webhook**：本机没有公网入口，收件箱是拉取式（`gh_notifications` 主动读）。
 - **写请求不自动重试**：`POST/PATCH/DELETE` 单次；超时后可能已在服务端生效，重发会重复建 issue/评论。
@@ -356,7 +416,7 @@ sed -n '/## 已知限制/,/^## /p' README.md
 
 ---
 
-## 13 控制台自省（0.11.0：V-01 / F-13 / F-14 / F-15 / F-16）
+## 13 面板自省、冷安装演练与发布纪律（0.11.0 起；0.14.0 增补）
 
 这一节都是**面板上看得见**的项，静态门禁证明不了；契约在 `docs/decisions/0008`。
 
@@ -419,8 +479,52 @@ gh_audit { "action": "list", "limit": 500 }
 **拍法（有桌面控制时）**：面板右上角「隐私：开」→ 用宿主的视图切换（本插件是 `gh_ui {view, sub, privacy}`）
 逐页切 → 截图 → 按窗口区域裁到面板列 → 存 `assets/screenshots/`。
 
+**13.7 干净 profile 冷安装演练（F4-3；本轮未执行 · 未验证）**
+
+> 演练由**人**在隔离环境执行。本轮只补步骤与证据模板，**没有执行冷安装演练，没有停用/卸载当前插件，没有修改 profile 或凭据存储**；下面的证据模板留空由执行人填写。不得写入真实凭据、令牌、Cookie、真实仓库内容或完整本机路径。
+
+**步骤**
+
+1. **备份 / 隔离**：把当前插件安装目录与 `$DSH_HOME/storages/dsh-github-console/` 备份到 `~/…/dsh-github-console-backup-<日期>`（证据里只写 `~/…`），另建证据目录 `~/…/cold-install-evidence-<日期>`；
+2. **停用当前插件（由人决定，当前轮不做）**：若在现有 profile 上演练，先 `plugin_manager set_bundle dsh-github-console enabled:false`；若使用隔离 profile / 临时 `$DSH_HOME`，不要动当前 profile；
+3. **准备空 profile / 隔离目录**：新建独立 profile 或隔离的 `$DSH_HOME`（例如 `~/…/cold-profile-<日期>`），确认其中没有 `github-console/*` 凭据（`app` / `install` / `pat` / `oauth` / `oauth-device` / `oauth-callback` / `active` / `bridge` / `index` / `workspace`），也不带旧的市场索引缓存；
+4. **获取安装包**：从目标版本（0.14.0）的 GitHub Release 下载双资产 `dsh-github-console-0.14.0.tgz` 与 `dsh-github-console.tgz`，或使用本地构建的 `dsh-github-console-0.14.0.tgz`；记录文件大小与 SHA-256，解压到隔离目录（不要用 `link:` 指向源目录做长期安装）；
+5. **安装**：在隔离环境中通过 DSH 插件安装入口从上述 `.tgz` / 目录安装，记录命令与输出摘要（脱敏）；
+6. **刷新页面 / `gh_status` 回读**：刷新页面（Client 改动必须刷新才生效），运行 `gh_status`，记录 `version`、`compat.version`、`compat.supported`、`bridge.admission`、工具数量（21）与 `approval.asksFor` 数量（23）；确认侧栏入口、设置分区与主面板都在，控制台出现 `[github-console] client applied`；
+7. **只读冒烟**：不写入真实凭据；如确需连接，使用低权限/测试凭据并在演练后清除（不在证据里写令牌）。按本文件第 3 步核对状态四项，再做只读调用（如 `gh_repos action=list`、`gh_issues action=list`）；不执行任何写操作；
+8. **记录与清理**：记录环境快照（OS、DSH 版本、Node 版本、插件版本、安装来源/资产 SHA-256、时间）、命令输出摘要、未验证项；清理演练用的临时凭据与隔离目录（或按备份恢复），不要把临时凭据留在 profile 里。
+
+**证据模板（留空由执行人填写）**
+
+| 项 | 填写内容 |
+| --- | --- |
+| 执行人 / 日期 | |
+| 环境快照（OS / DSH / Node / 插件版本） | |
+| 安装来源（双资产或本地 `.tgz`）与大小 / SHA-256 | |
+| 是否使用隔离 profile / 临时 `$DSH_HOME`（只写 `~/…`） | |
+| 安装命令与结果摘要（脱敏） | |
+| `gh_status` 摘要（version / compat / bridge.admission / tools / asksFor） | |
+| 页面刷新后入口与 `[github-console] client applied` | |
+| 只读冒烟结果（读操作与返回摘要，不含令牌/真实仓库内容） | |
+| 清理动作（临时凭据 / 隔离目录 / 恢复备份） | |
+| 未验证项与失败记录 | |
+
+**13.8 发布节奏与数字守护（F4-4）**
+
+- **一轮修复一版**：合批发版，一轮修复只发一个版本；不为一处文案或 UI 连发小版本；一个版本只升一次号。
+- **版本四处一致**：`package.json`、`lib/http.mjs` 的 `PLUGIN_VERSION`、`CHANGELOG.md`、`market/index.json`（发布后由生成器写入）必须一致；`node scripts/check-release.mjs` 输出 `versions consistent: <版本>` 才算过。发布前不要把 market 索引的 `source.commit` / `publishTimestamp` 手写成新值。
+- **同版本幂等**：同版本重跑不产出第二个 Release（已存在则跳过），资产同名覆盖；`plugin_release#asset` 双资产命名 `<包名>-<版本>.tgz` + `<包名>.tgz`（后者供 `releases/latest/download/` 使用）。
+- **npm 回读轮询 1–5 分钟**：`npm publish` 成功 ≠ registry 立刻可见；以 `dist-tags.latest` 变成本次版本且 `versions[<版本>].dist.attestations` 存在（provenance 可回读）为准，单次 200/404 不能下结论。
+- **市场索引发布后重新生成**：先提交代码，再运行 `plugin_market action=index` 重新生成并提交索引（`source.commit` pin 到目标提交、`version` 与 `engines.dsh` 正确），随后 `attach` 并回读条目；不伪造 `source.commit` / `publishTimestamp`，不手改旧索引冒充新发布。
+- **不重写已发布 tag**：已发布的 tag/Release（如 `v0.13.0` / `v0.13.1`）保持不动；发现问题用新 patch 版本修复。
+- **`NPM_TOKEN` 到期提醒**：当前 GitHub Actions Secret `NPM_TOKEN` 为短期 granular token，**2026-12-22 到期**；到期前由维护者在 npm 轮换并更新 Secret，或在 npmjs.com 配置 npm Trusted Publisher（repo `artbnjk/dsh-github-console`、workflow `publish.yml`、允许 npm publish）后切回无 token OIDC。插件本身不保存/不使用 npm 令牌。
+- **数字可复现**：README / CHANGELOG / 维护手册里的工具数（21）、A 级动作数（23）、测试文件/用例数、gates 数（22）、A01–A15 等数字必须能在本地重跑输出中复现，并随同一次发布同步更新；未实跑的数字不预写，历史条目保留不改。
+- **CI 证据边界**：0.13.1 已有 Linux/Node 22 `check` 成功运行记录（run 49535702604 等）；0.14.0 的 Linux CI 以本次发布提交在 GitHub Actions 的 `check` 运行结果为准（不要在未核对运行记录前宣称通过）。
+- **客户端源码构建**：0.14.0 起 `client.js` 由 `client-src/*.js` 确定性拼接；改动客户端后运行 `node scripts/build-client.mjs`，并用 `node scripts/build-client.mjs --check` / `node scripts/check.mjs` 确认生成文件与源一致。
+- 发布前还必须跑全量门禁与真实只读验收（见第 1、2、3、4 步）；发布前备份当前安装目录到 `_backup/dsh-github-console-<版本>-<时间戳>`（不在插件根内）。
+
 ## 附：一次完整自测的顺序
 
 第 1 → 2 步（不需要凭据，纯本地）→ 第 3 → 4 → 5 步（需要一个真实连接）→ 第 6 → 7 步（需要第二个安装与一个测试仓库）
-→ 第 8 → 9 步（需要发布权限）→ 第 10 → 11 步（截图与证据）→ 第 12 → 13 步（已知限制与面板自省读数确认）。
+→ 第 8 → 9 步（需要发布权限）→ 第 10 → 11 步（截图与证据）→ 第 12 → 13 步（已知限制、面板自省读数确认；13.7 / 13.8 为冷安装演练模板与发布纪律）。
 把每步的「命令 + 期望行」原样贴进 issue，就是外部使用证据。

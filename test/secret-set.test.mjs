@@ -147,7 +147,7 @@ test('overwrite: true replaces the secret, and the receipt says it replaced rath
   const keys = repositoryKeys()
   const { tool, fake } = surface({ script: [listing(['NPM_TOKEN']), publicKey(keys.published), put] })
   const answer = await tool.execute({
-    action: 'secret-set', owner: 'me', name: 'plugin', secret: 'NPM_TOKEN', secretValue: VALUE, overwrite: true, confirm: true,
+    action: 'secret-set', owner: 'me', name: 'plugin', secret: 'NPM_TOKEN', secretValue: VALUE, overwrite: true, confirm: true, confirmName: 'me/plugin',
   })
   assert.equal(answer.created, false)
   assert.equal(answer.overwritten, true)

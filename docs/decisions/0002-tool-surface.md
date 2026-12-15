@@ -1,5 +1,7 @@
 # 0002 · 工具面 41 → 18 的映射契约
 
+> **F1（0.14.0）增量见 §9**：write-capable 工具 schema 新增 `preview`、`dryRun`（别名，`plugin_release#npm_publish` 除外）与 `confirmName`；工具数仍 21，动作枚举不变。契约细节以 `docs/decisions/0010-destructive-preview-and-undo.md` 为准。
+
 > 状态：待编码（契约线产出；编码线以本文件为准，不得自行发明 `action` / `kind` 取值）
 > 记录原因：41 个工具合并成 18 个，一旦三条线各自命名 `action`，`test/fixtures/tools.snapshot.json`
 > 会以「逐字比对」的方式把分歧变成红叉，而那时已经在写实现了。
@@ -815,3 +817,19 @@ discussions 记的代价是同一笔，**必须同样写进 README 的限制段*
 D6 之后有余量）；不给旧工具名加别名；不为 Projects 新增能力键（§8.10.4）；
 不把 `createProjectV2` / `updateProjectV2`（**项目本身**的建与改）塞进这个工具——那是另一批，
 本轮只有「项目里的条目」四件事。
+
+---
+
+## 9 F1 增量（0.14.0）：preview / dryRun / confirmName
+
+工具名、工具数（21）与各工具 `action` 枚举均不变；只给带 `confirm` 的 write-capable 工具（`gh_repos`、`gh_files`、`gh_issues`、`gh_pulls`、`gh_actions`、`gh_releases`、`gh_batch`、`gh_projects`、`gh_discussions`、`gh_gists`、`plugin_publish`、`plugin_release`）的 schema 增加三个可选参数（无新增工具、无新增 action）：
+
+| 参数 | 类型 | 语义 |
+|---|---|---|
+| `preview` | boolean | 只读预览：返回 `{dryRun:true, preview:true, tool, action, destructive, level, target, impact, undo:{capability,hint}, confirm:{required,nameRequired,confirmName}, wouldSend:false, audited:false, approvalAsked:false, notes}`；不调用工具体、不发 GitHub 请求、不触发审批、不写审计。 |
+| `dryRun` | boolean | `preview` 的别名；**例外**：`plugin_release#npm_publish` 早已用 `dryRun` 表示让 workflow 跑 `npm publish --dry-run`，该动作只认 `preview: true`。 |
+| `confirmName` | string | 危险 A 级动作（`asksFor` 23 条）执行时必须与预览给出的确认名逐字一致：仓库类为 `owner/name`，`gh_gists#delete` 为 `gistId`，`gh_batch` 为去重后的目标仓库列表（逗号分隔）。缺失/不匹配在发请求与写审计前抛 `CONFIRM_NAME_REQUIRED` / `CONFIRM_NAME_MISMATCH`。 |
+
+- 同步点已落地：工具快照（`test/fixtures/tools.snapshot.json` 重写并回读 21/21）、`lib/tool-kit.mjs` 共享参数、`lib/tools-register.mjs` 统一入口、`lib/tool-confirm.mjs` 校验、`lib/destructive-fields.mjs` / `lib/destructive-query.mjs` 能力字段与查询、`README.md`/`README.en.md`、locale/commands（`commands.mjs` 从定义生成，自动带参数）、`docs/decisions/0003 §2.1` 与测试。
+- 工具描述由 `tools-register.mjs` 统一追加 F1 说明（preview、confirmName、不可撤销提示），快照与 `gh_status` 看到的描述一致。
+- 工具数仍 21、`asksFor` 仍 23；`gh.call()` 单一写闸门、审批判定语义（除 A 级需先有 confirmName 才弹卡）、凭据、审计、客户端防御式 apply 均不变。

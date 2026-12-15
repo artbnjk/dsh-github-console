@@ -349,3 +349,23 @@ tool-surface batch will add, not for logic」）。
 `lib/creds.mjs` 的键格式守卫、`lib/tools-repo.mjs` 的 7 处 `required` 与 3 处 `needArgs`、
 `lib/discover.mjs` 的既有 workspace 语义、`lib/context.mjs` 的 8 行余量全部在仓库内可查。
 **未核实项集中在宿主侧与凭据服务侧，不影响 §4.1 的规则与 §4.3 的分批裁定。**
+
+---
+
+## 7 F3-3 增量（0.14.0）：自研 git 解析边界 fixtures 与两处修正
+
+新增 `test/git-edge-fixtures.test.mjs`（已显式登记 `package.json` `scripts.test`）与 `test/support/git-fixture.mjs` 的 `writePack(..., { idxVersion: 1 })`：
+
+| 边界 | fixture 断言 | 对应语义 |
+|---|---|---|
+| pack idx v1 / v2 + OFS/REF delta | 两种 idx 都能解析 base + `OBJ_OFS_DELTA` + `OBJ_REF_DELTA` 并读出目标字节；截断/越界 idx v1 抛 `GIT_UNREADABLE`，不返回空索引 | §4.4 解析边界 |
+| linked worktree | `.git` 文件 `gitdir:` + `worktrees/<name>/commondir` 指向主仓；`resolveGitDir().commonDir` 是主 `.git`；工作树干净/脏分别回答（干净需有对应 `refs/remotes/origin/<branch>`） | §4.2 #1/#2 |
+| submodule | index 160000 gitlink 项：`skipped` 记 `{path,reason:'submodule'}`，既不算 deleted 也不算 untracked；修正 `lib/git-untracked.mjs` 不再下钻 gitlink 目录（避免把子模块内部文件误报为 superproject untracked） | §4.2 #1 |
+| symlink (`core.symlinks=false`) | 120000 项在工作树是普通文件（内容是目标路径）时按字节比较视为干净；同长度不同目标判 modified | §4.2 #1 |
+| CRLF / 仅换行 | LF blob 对 CRLF 工作树视为干净；新增换行判 modified；修正 `lib/git-status.mjs` 在 stat 大小与 index 不同时仍走 `blobMatches()` 再判 modified（原先在 size 分支提前判脏） | §4.2 #1 |
+| 浅克隆 | `.git/shallow` + 缺父提交对象：`ahead=null`、按 #2 sha 不等保守判脏（`WORKSPACE_DIRTY`），不抛 unreadable、不降级 no-git；两侧 sha 相同直接干净 | §4.2 #2 |
+| 缺失对象 | HEAD commit 或 tree 对象缺失：`inspect`/`assertClean` 抛 `WORKSPACE_UNREADABLE`，不降级为 clean/no-git | §4.2.1 |
+| 大历史（单边 >2000 提交） | 2001 个本地提交 vs 远端根：遍历超过 `GRAPH_LIMIT` 返回 `ahead=null`，回退 #2 sha 不等判脏，不卡死/不栈溢出 | §4.2 #2 |
+| worktree / 零 child_process | 所有 fixture 均以 node:fs/zlib/crypto 手写字节，不调用 git 二进制；保持四态 | §4.4 |
+
+以上修正均为 fail-closed 方向的准确性修复，不改变错误码与 `{dirty,checked}` 语义。

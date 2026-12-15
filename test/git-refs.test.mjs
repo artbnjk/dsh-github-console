@@ -92,7 +92,8 @@ test('the default branch is never sent a DELETE, and a protected one is not eith
   assert.equal(guarded.calls.filter((call) => call.method === 'DELETE').length, 0)
 })
 
-test('a branch delete goes to git/refs and reports what it removed', async () => {
+test('a branch delete goes to git/refs and reports the removed sha plus undo record', async () => {
+  const sha = 'c'.repeat(40)
   const gh = ghStub({
     [`GET ${REPO}`]: record(),
     [`GET ${REPO}/branches/gone/protection`]: () => {
@@ -100,12 +101,20 @@ test('a branch delete goes to git/refs and reports what it removed', async () =>
       error.status = 404
       throw error
     },
+    [`GET ${REPO}/git/ref/heads/gone`]: { object: { sha } },
     [`DELETE ${REPO}/git/refs/heads/gone`]: null,
   })
   const result = await deleteBranch(gh, 'me', 'plugin', 'gone')
   assert.equal(result.deleted, true)
   assert.equal(result.branch, 'gone')
+  assert.equal(result.sha, sha)
+  assert.deepEqual(result.undo, { action: 'branch-create', tool: 'gh_repos', owner: 'me', name: 'plugin', branch: 'gone', from: sha })
   assert.ok(gh.calls.some((call) => call.method === 'DELETE' && call.pathname === `${REPO}/git/refs/heads/gone`))
+  // F1-4: a recorded 40-hex sha can be passed back as `from` without resolving a branch.
+  const restore = ghStub({ [`POST ${REPO}/git/refs`]: { object: { sha } } })
+  const rebuilt = await createBranch(restore, 'me', 'plugin', 'gone', sha)
+  assert.equal(rebuilt.from, sha)
+  assert.deepEqual(restore.calls[0].body, { ref: 'refs/heads/gone', sha })
 })
 
 test('a tag is lightweight by default and annotated when a message is given', async () => {
@@ -134,8 +143,21 @@ test('a tag is lightweight by default and annotated when a message is given', as
   assert.deepEqual(notes[0].body, { tag: 'v1.0.0', message: 'release notes', object: 'bbb222', type: 'commit' })
   assert.deepEqual(notes[1].body, { ref: 'refs/tags/v1.0.0', sha: 'tag999' })
 
-  const removed = ghStub({ [`DELETE ${REPO}/git/refs/tags/v1.0.0`]: null })
-  assert.equal((await deleteTag(removed, 'me', 'plugin', 'v1.0.0')).deleted, true)
+  const tagSha = 'd'.repeat(40)
+  const removed = ghStub({
+    [`GET ${REPO}/git/ref/tags/v1.0.0`]: { object: { sha: tagSha } },
+    [`DELETE ${REPO}/git/refs/tags/v1.0.0`]: null,
+  })
+  const gone = await deleteTag(removed, 'me', 'plugin', 'v1.0.0')
+  assert.equal(gone.deleted, true)
+  assert.equal(gone.sha, tagSha)
+  assert.equal(gone.undo.action, 'tag-create')
+  assert.equal(gone.undo.ref, tagSha)
+  // Rebuild from the recorded sha: no branch lookup, one POST with that sha.
+  const restore = ghStub({ [`POST ${REPO}/git/refs`]: null })
+  const rebuilt = await createTag(restore, 'me', 'plugin', 'v1.0.0', tagSha)
+  assert.equal(rebuilt.ref, tagSha)
+  assert.deepEqual(restore.calls[0].body, { ref: 'refs/tags/v1.0.0', sha: tagSha })
 })
 
 test('protection answers what the rule requires, and "no rule" is not an error', async () => {

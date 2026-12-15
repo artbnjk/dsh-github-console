@@ -221,7 +221,7 @@ test('readOnly refuses all three writes with zero requests, and still answers bo
     ],
   })
   for (const args of [
-    { action: 'secret-delete', owner: 'me', name: 'plugin', secret: 'NPM_TOKEN', confirm: true },
+    { action: 'secret-delete', owner: 'me', name: 'plugin', secret: 'NPM_TOKEN', confirm: true, confirmName: 'me/plugin' },
     { action: 'variable-set', owner: 'me', name: 'plugin', variable: 'REGION', value: 'x', confirm: true },
     { action: 'variable-delete', owner: 'me', name: 'plugin', variable: 'REGION', confirm: true },
   ]) {
@@ -243,7 +243,7 @@ test('the audit trail names the variable and never carries its value', async () 
     ],
   })
   await tool.execute({ action: 'variable-set', owner: 'me', name: 'plugin', variable: 'REGION', value, confirm: true })
-  await tool.execute({ action: 'secret-delete', owner: 'me', name: 'plugin', secret: 'NPM_TOKEN', confirm: true })
+  await tool.execute({ action: 'secret-delete', owner: 'me', name: 'plugin', secret: 'NPM_TOKEN', confirm: true, confirmName: 'me/plugin' })
   // The request really carried the value — otherwise "not in the audit" is empty.
   assert.deepEqual(fake.bodies('PATCH'), [{ name: 'REGION', value }])
 

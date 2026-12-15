@@ -169,7 +169,7 @@ test('update-branch is A: the card opens, and the request is the one GitHub docu
   const { fake, gate, tool } = toolsOver([
     { method: 'PUT', match: `${REPO}/pulls/7/update-branch`, reply: { status: 202, body: { message: 'Updating pull request branch.' } } },
   ])
-  const args = { action: 'update-branch', owner: 'me', name: 'plugin', number: 7, expectedHeadSha: SHA, confirm: true }
+  const args = { action: 'update-branch', owner: 'me', name: 'plugin', number: 7, expectedHeadSha: SHA, confirm: true, confirmName: 'me/plugin' }
   const decision = gate.decide({ name: 'gh_pulls', arguments: args })
   assert.equal(decision.kind, 'ask')
   assert.match(decision.displayReason, /head/)
@@ -253,7 +253,7 @@ test('revert is A: it writes a commit nobody can undo, so the card opens', async
   assert.equal(levelOf('gh_pulls', { action: 'revert', confirm: true }), 'A')
   assert.equal(rowFor('gh_pulls', { action: 'revert', confirm: true }).gate, true)
   const { gate } = toolsOver([])
-  const decision = gate.decide({ name: 'gh_pulls', arguments: { action: 'revert', owner: 'me', name: 'plugin', number: 7, confirm: true } })
+  const decision = gate.decide({ name: 'gh_pulls', arguments: { action: 'revert', owner: 'me', name: 'plugin', number: 7, confirm: true, confirmName: 'me/plugin' } })
   assert.equal(decision.kind, 'ask')
   assert.match(decision.displayReason, /回退/)
 })
@@ -267,7 +267,7 @@ test('revert builds the reverse commit from the first parent and stops at the br
     { method: 'POST', match: `${REPO}/git/commits`, reply: { body: { sha: 'revertSha' } } },
     { method: 'POST', match: `${REPO}/git/refs`, reply: { body: { ref: 'refs/heads/revert-7' } } },
   ])
-  const made = await tool('gh_pulls').execute({ action: 'revert', owner: 'me', name: 'plugin', number: 7, confirm: true })
+  const made = await tool('gh_pulls').execute({ action: 'revert', owner: 'me', name: 'plugin', number: 7, confirm: true, confirmName: 'me/plugin' })
   assert.equal(made.branch, 'revert-7')
   assert.equal(made.sha, 'revertSha')
   // `git revert -m 1` == parent is the merge, tree is the *first parent's* tree.
@@ -281,7 +281,7 @@ test('revert builds the reverse commit from the first parent and stops at the br
 test('revert refuses an unmerged pull request, and refuses to silently drop later commits', async () => {
   const unmerged = toolsOver([{ method: 'GET', match: `${REPO}/pulls/7`, reply: { body: pull() } }])
   await assert.rejects(
-    () => unmerged.tool('gh_pulls').execute({ action: 'revert', owner: 'me', name: 'plugin', number: 7, confirm: true }),
+    () => unmerged.tool('gh_pulls').execute({ action: 'revert', owner: 'me', name: 'plugin', number: 7, confirm: true, confirmName: 'me/plugin' }),
     (error) => error.code === 'INVALID',
   )
   assert.equal(unmerged.fake.count('POST'), 0)
@@ -293,7 +293,7 @@ test('revert refuses an unmerged pull request, and refuses to silently drop late
     { method: 'GET', match: `${REPO}/git/ref/heads/main`, reply: { body: { object: { sha: 'e'.repeat(40) } } } },
   ])
   await assert.rejects(
-    () => moved.tool('gh_pulls').execute({ action: 'revert', owner: 'me', name: 'plugin', number: 7, confirm: true }),
+    () => moved.tool('gh_pulls').execute({ action: 'revert', owner: 'me', name: 'plugin', number: 7, confirm: true, confirmName: 'me/plugin' }),
     (error) => {
       assert.equal(error.code, 'REF_CONFLICT')
       assert.match(String(error.message), /gh_files#commit/)

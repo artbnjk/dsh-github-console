@@ -92,10 +92,17 @@ async function post(panel, pathname, body) {
   return { status: response.state.status, json: JSON.parse(response.state.body || '{}') }
 }
 
+/** F2: issue a one-shot nonce bound to the exact payload the write route will receive. */
+async function withNonce(panel, pathname, body) {
+  const issued = await post(panel, '/github-console/api/write-nonce', { route: pathname, body })
+  if (issued.status !== 200) return { ...body }
+  return { ...body, nonce: issued.json.nonce }
+}
+
 test('readOnly refuses all eight write routes before any request leaves', async () => {
   for (const [pathname, body] of WRITES) {
     const { panel, transport } = panelWith({ readOnly: true })
-    const result = await post(panel, pathname, body)
+    const result = await post(panel, pathname, await withNonce(panel, pathname, body))
     // The write gate answers 500 today because `requireWrite()` throws a bare
     // Error; what matters here is that it never reached the transport.
     assert.notEqual(result.status, 200, `${pathname} was allowed while readOnly was on`)
@@ -106,7 +113,8 @@ test('readOnly refuses all eight write routes before any request leaves', async 
 test('the five destructive writes still refuse a body without confirm: true', async () => {
   for (const pathname of NEED_CONFIRM) {
     const { panel, transport } = panelWith({ readOnly: false })
-    const result = await post(panel, pathname, { ...BASE, confirm: false })
+    const payload = { ...BASE, confirm: false }
+    const result = await post(panel, pathname, await withNonce(panel, pathname, payload))
     assert.equal(result.status, 400, `${pathname} accepted a write without confirm`)
     assert.equal(result.json.code, 'INVALID')
     assert.equal(transport.calls.length, 0, `${pathname} issued a request without confirm`)

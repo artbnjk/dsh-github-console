@@ -260,6 +260,44 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /* ---- F2: one-time nonce for destructive panel writes ----------------
+     * Every destructive confirmation fetches a nonce bound to this exact final
+     * payload, then submits that payload once with the nonce. The value lives
+     * only in this call's local scope and is never retried automatically: an
+     * expired/invalid nonce asks the user to close the dialog and confirm again.
+     */
+    function nonceErrorMessage(code) {
+      if (code === 'NONCE_EXPIRED') return t('确认已过期，请关闭弹窗后重新点击并再次输入确认名')
+      if (code === 'NONCE_INVALID') return t('确认校验失败（已使用或内容已变化），请关闭弹窗后重新点击并再次输入确认名')
+      if (code === 'NONCE_REQUIRED') return t('本次提交缺少确认令牌，请关闭弹窗后重新点击并再次输入确认名')
+      if (code === 'NONCE_ROUTE_NOT_ALLOWED') return t('该操作不支持面板一次性确认，已取消提交')
+      return ''
+    }
+
+    async function confirmedWrite(api, route, args, confirmName) {
+      const finalPayload = { ...(args || {}), confirm: true, confirmName }
+      let issued
+      try {
+        issued = await api('write-nonce', { route: `/github-console/api/${route}`, body: finalPayload })
+      } catch (failure) {
+        const hint = nonceErrorMessage(failure && failure.code)
+        if (hint) throw new Error(hint)
+        throw failure
+      }
+      const nonce = issued && typeof issued.nonce === 'string' ? issued.nonce : ''
+      if (!nonce) {
+        throw new Error(t('没有拿到一次性确认令牌，操作未提交：请关闭弹窗后重新点击并再次输入确认名'))
+      }
+      try {
+        return await api(route, { ...finalPayload, nonce })
+      } catch (failure) {
+        const hint = nonceErrorMessage(failure && failure.code)
+        if (hint) throw new Error(hint)
+        throw failure
+      }
+    }
+
+    // [client-src/10-ui.js] — assembled into client.js by scripts/build-client.mjs
     const S = {
       page: { height: '100%', overflowY: 'auto', overflowX: 'hidden', overscrollBehavior: 'contain', background: 'var(--dsw-alias-bg-base)', color: 'var(--dsw-alias-label-primary)' },
       inner: { padding: '18px 20px 40px', maxWidth: 900, paddingTop: 'calc(var(--dsh-frame-top-clearance, 0px) + 12px)' },
@@ -492,7 +530,22 @@ window.__ModuleLoader__.load({
           return undefined
         }
       }, [])
-      return { busy, error, setError, run, runSilent }
+      // F1-3: like `run`, but the failure is rethrown after the banner is set so
+      // the confirmation dialog can stay open and print the server's error.
+      const runChecked = useCallback(async (label, fn) => {
+        setBusy(label)
+        setError('')
+        try {
+          return await fn()
+        } catch (failure) {
+          const message = failure instanceof Error ? failure.message : String(failure)
+          setError(message)
+          throw failure instanceof Error ? failure : new Error(message)
+        } finally {
+          setBusy('')
+        }
+      }, [])
+      return { busy, error, setError, run, runSilent, runChecked }
     }
 
     const LEVEL_MARK = { pass: '✓', warn: '!', block: '✕', info: '·' }
@@ -758,6 +811,109 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /* ---- F1-3: destructive confirmation dialog ---------------------------
+     * A destructive panel write takes two steps: a read-only preview from
+     * `POST /github-console/api/preview` (no GitHub request, no audit), then an
+     * explicit confirmation where the user types the exact confirmName the
+     * preview returned. The write route enforces `confirm: true` + `confirmName`
+     * on the server as well, so this dialog is a UX gate, never the only fence.
+     */
+    // [client-src/20-dialog.js] — assembled into client.js by scripts/build-client.mjs
+    function undoCapabilityLabel(capability) {
+      if (capability === 'full') return t('可撤销')
+      if (capability === 'partial') return t('部分可撤销')
+      if (capability === 'manual') return t('需手工补偿')
+      return t('不可撤销')
+    }
+
+    function DestructiveConfirmDialog({ preview, expectedName, title, note, onCancel, onConfirm }) {
+      const [value, setValue] = useState('')
+      const [busy, setBusy] = useState(false)
+      const [error, setError] = useState('')
+      const data = preview || {}
+      const undo = data.undo || {}
+      const matched = Boolean(expectedName) && value.trim() === expectedName
+      useEffect(() => {
+        const onKeyDown = (event) => {
+          if (String((event && event.key) || '') === 'Escape' && !busy) {
+            event.preventDefault()
+            onCancel()
+          }
+        }
+        window.addEventListener('keydown', onKeyDown)
+        return () => window.removeEventListener('keydown', onKeyDown)
+      }, [busy, onCancel])
+      const submit = async () => {
+        if (busy || !matched) return
+        setBusy(true)
+        setError('')
+        try {
+          await onConfirm(value.trim())
+          onCancel()
+        } catch (failure) {
+          setError(failure instanceof Error ? failure.message : String(failure))
+        } finally {
+          setBusy(false)
+        }
+      }
+      return h('div', {
+        style: { position: 'fixed', inset: 0, zIndex: 70, background: 'rgba(0,0,0,0.45)', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', paddingTop: '10vh' },
+        onMouseDown: () => { if (!busy) onCancel() },
+        role: 'dialog',
+        'aria-modal': true,
+      },
+        h('div', {
+          style: { width: 'min(520px, 92vw)', maxHeight: '76vh', overflow: 'auto', background: 'var(--dsw-alias-bg-layer-1)', border: '1px solid var(--dsw-alias-border-l2)', borderRadius: 12, boxShadow: '0 18px 50px rgba(0,0,0,0.35)', padding: 16 },
+          onMouseDown: (event) => event.stopPropagation(),
+        },
+          h('div', { style: { ...S.line, justifyContent: 'space-between' } },
+            h('strong', { style: { fontSize: 14 } }, title || t('确认破坏性操作')),
+            h('button', { style: { ...S.button, padding: '1px 9px', fontSize: 11 }, disabled: busy, onClick: onCancel }, t('关闭')),
+          ),
+          h('div', { style: S.line },
+            h('span', { style: S.label }, t('动作')),
+            h('span', { style: S.value }, `${data.tool || ''}${data.action ? `#${data.action}` : ''}` || '—'),
+          ),
+          h('div', { style: S.line },
+            h('span', { style: S.label }, t('目标')),
+            h('span', { style: S.value }, data.target || expectedName || '—'),
+          ),
+          h('div', { style: S.line },
+            h('span', { style: S.label }, t('影响面')),
+            h('span', { style: S.value }, data.impact || '—'),
+          ),
+          h('div', { style: S.line },
+            h('span', { style: S.label }, t('可撤销性')),
+            h('span', { style: S.value },
+              h('strong', null, undoCapabilityLabel(undo.capability)),
+              undo.hint ? h('span', { style: S.meta }, ` · ${undo.hint}`) : null,
+            ),
+          ),
+          note ? h('p', { style: S.notice }, note) : null,
+          h('p', { style: { ...S.warn, marginTop: 10 } }, tf(t('请输入确认名：{0}'), expectedName)),
+          h('input', {
+            style: S.input,
+            value,
+            disabled: busy,
+            autoFocus: true,
+            placeholder: tf(t('输入确认名（{0}）'), expectedName),
+            onChange: (event) => setValue(event.target.value),
+            onKeyDown: (event) => {
+              if (event.key === 'Enter' && matched && !busy) {
+                event.preventDefault()
+                void submit()
+              }
+            },
+          }),
+          error ? h('div', { style: S.error }, error) : null,
+          h('div', { style: { display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 12 } },
+            h('button', { style: S.button, disabled: busy, onClick: onCancel }, t('取消')),
+            h('button', { style: S.danger, disabled: busy || !matched, onClick: () => void submit() }, busy ? t('执行中…') : t('确认执行')),
+          ),
+        ),
+      )
+    }
+
     /* ---- branches, tags and the repository record (F-03 / F-04) ----------
      * One page, three questions: what refs exist, what the branch rules require,
      * and what the repository record says. Every write here needs `confirm: true`
@@ -770,7 +926,8 @@ window.__ModuleLoader__.load({
      * button with a tooltip would suggest one missing permission, and the gap is
      * structural — the permission does not exist.
      */
-    function RepoGit({ api, repo, onOpenConnection }) {
+    // [client-src/30-repo.js] — assembled into client.js by scripts/build-client.mjs
+    function RepoGit({ api, repo, onOpenConnection, requestConfirm }) {
       const [data, setData] = useState(null)
       const [error, setError] = useState('')
       const [note, setNote] = useState('')
@@ -807,21 +964,39 @@ window.__ModuleLoader__.load({
         void load()
       }, [load])
 
-      const act = async (label, route, body, done) => {
+      const actWithError = async (label, route, body, done, confirmName) => {
         setBusy(label)
         setError('')
         setNote('')
         try {
-          await api(route, body)
+          if (confirmName === undefined) await api(route, body)
+          else await confirmedWrite(api, route, body, confirmName)
           setNote(done || '')
           await load()
-          return true
+          return { ok: true, error: '' }
         } catch (failure) {
-          setError(failure instanceof Error ? failure.message : String(failure))
-          return false
+          const message = failure instanceof Error ? failure.message : String(failure)
+          setError(message)
+          return { ok: false, error: message }
         } finally {
           setBusy('')
         }
+      }
+
+      const act = async (label, route, body, done) => (await actWithError(label, route, body, done)).ok
+
+      // F1-3/F2: destructive writes open the preview dialog first; after the user
+      // confirms, the final payload gets a one-time nonce and is submitted once.
+      const confirmAct = (tool, action, args, label, route, done) => {
+        void requestConfirm({
+          tool,
+          action,
+          args,
+          onConfirm: async (confirmName) => {
+            const result = await actWithError(label, route, args, done, confirmName)
+            if (!result.ok) throw new Error(result.error)
+          },
+        })
       }
 
       if (!owner || !name) return h('p', { style: S.notice }, t('先选一个仓库'))
@@ -918,14 +1093,14 @@ window.__ModuleLoader__.load({
                 : h('button', {
                   style: { ...S.button, padding: '1px 8px', fontSize: 11 },
                   disabled: busy === 'default-branch',
-                  onClick: () => act('default-branch', 'git/default-branch', { owner, name, branch: item.name, confirm: true }, t('默认分支已切换')),
+                  onClick: () => confirmAct('gh_repos', 'default-branch', { owner, name, branch: item.name }, 'default-branch', 'git/default-branch', t('默认分支已切换')),
                 }, t('设为默认')),
               item.name === (record && record.defaultBranch)
                 ? null
                 : h('button', {
                   style: { ...S.danger, padding: '1px 8px', fontSize: 11 },
                   disabled: busy === 'branch-delete',
-                  onClick: () => act('branch-delete', 'git/branch/delete', { owner, name, branch: item.name, confirm: true }, t('分支已删除（提交仍在，可按 sha 找回）')),
+                  onClick: () => confirmAct('gh_repos', 'branch-delete', { owner, name, branch: item.name }, 'branch-delete', 'git/branch/delete', t('分支已删除（提交仍在，可按 sha 找回）')),
                 }, t('删除')),
             ),
           ),
@@ -962,7 +1137,7 @@ window.__ModuleLoader__.load({
                 h('button', {
                   style: { ...S.danger, padding: '1px 8px', fontSize: 11 },
                   disabled: busy === 'tag-delete',
-                  onClick: () => act('tag-delete', 'git/tag/delete', { owner, name, tag: item.name, confirm: true }, t('标签已删除')),
+                  onClick: () => confirmAct('gh_repos', 'tag-delete', { owner, name, tag: item.name }, 'tag-delete', 'git/tag/delete', t('标签已删除')),
                 }, t('删除')),
               ),
             )
@@ -977,20 +1152,39 @@ window.__ModuleLoader__.load({
             h('button', {
               style: S.button,
               disabled: busy === 'update',
-              onClick: async () => {
-                const patch = { owner, name, confirm: true }
+              onClick: () => {
+                const patch = { owner, name }
                 if (rename && rename !== name) patch.newName = rename
                 if (visibility && visibility !== (record && record.visibility)) patch.visibility = visibility
-                const ok = await act('update', 'repo/update', patch, t('仓库设置已更新'))
-                // A rename moves the repository, so the page has to follow it.
-                if (ok && patch.newName) setNote(tf(t('仓库已改名为 {0}，重新选一次仓库即可继续'), patch.newName))
+                void requestConfirm({
+                  tool: 'gh_repos',
+                  action: 'update',
+                  args: patch,
+                  onConfirm: async (confirmName) => {
+                    const result = await actWithError('update', 'repo/update', patch, t('仓库设置已更新'), confirmName)
+                    if (!result.ok) throw new Error(result.error)
+                    // A rename moves the repository, so the page has to follow it.
+                    if (patch.newName) setNote(tf(t('仓库已改名为 {0}，重新选一次仓库即可继续'), patch.newName))
+                  },
+                })
               },
             }, busy === 'update' ? t('保存中…') : t('保存改名 / 可见性')),
             record
               ? h('button', {
                 style: S.button,
                 disabled: busy === 'update',
-                onClick: () => act('update', 'repo/update', { owner, name, archived: !record.archived, confirm: true }, record.archived ? t('已取消归档') : t('已归档')),
+                onClick: () => {
+                  const patch = { owner, name, archived: !record.archived }
+                  void requestConfirm({
+                    tool: 'gh_repos',
+                    action: 'update',
+                    args: patch,
+                    onConfirm: async (confirmName) => {
+                      const result = await actWithError('update', 'repo/update', patch, record.archived ? t('已取消归档') : t('已归档'), confirmName)
+                      if (!result.ok) throw new Error(result.error)
+                    },
+                  })
+                },
               }, record.archived ? t('取消归档') : t('归档'))
               : null,
           ),
@@ -1002,7 +1196,7 @@ window.__ModuleLoader__.load({
                 h('button', {
                   style: S.danger,
                   disabled: busy === 'delete',
-                  onClick: () => act('delete', 'repo/delete', { owner, name, confirm: true }, t('仓库已删除')),
+                  onClick: () => confirmAct('gh_repos', 'delete', { owner, name }, 'delete', 'repo/delete', t('仓库已删除')),
                 }, busy === 'delete' ? t('删除中…') : t('确认删除仓库')),
                 h('button', { style: S.button, onClick: () => setConfirmDelete(false) }, t('取消')),
               ),
@@ -1229,6 +1423,7 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // [client-src/40-console-state.js] — assembled into client.js by scripts/build-client.mjs
     function Console() {
       useLocale()
       const bridgeReady = useBridge()
@@ -1241,6 +1436,10 @@ window.__ModuleLoader__.load({
       // and a dependency array is evaluated when the hook is called, which puts a
       // later `const` in its temporal dead zone (the 41→18 lesson at line 1271).
       const [status, setStatus] = useState(null)
+      // F1-3: the destructive confirmation dialog. Declared above every effect
+      // (TDZ rule) and rendered from the main component return below; `null` means
+      // no dialog, otherwise it carries the read-only preview and the write callback.
+      const [confirmFlow, setConfirmFlow] = useState(null)
       // The host can ask for a view (documentation screenshots); a user click wins
       // because we only react when the nonce changes.
       const uiNonce = useRef(0)
@@ -1311,7 +1510,7 @@ window.__ModuleLoader__.load({
         revealRequested.current = true
         api('ui', {}).catch(() => {})
       }, [api])
-      const { busy, error, setError, run, runSilent } = useAsync()
+      const { busy, error, setError, run, runSilent, runChecked } = useAsync()
       // F-01: the palette is a keyboard surface, not a tab — it opens over
       // whatever page is showing and closes back to it.
       const [palette, setPalette] = useState(false)
@@ -1583,6 +1782,31 @@ window.__ModuleLoader__.load({
           h('p', { style: S.error }, t('面板桥未注入：刷新页面（Ctrl+R）。若仍然如此，插件 Host 未激活或 webServer 未就绪。')),
         )
       }
+      // F1-3: fetch the read-only preview for a destructive write and open the
+      // confirmation dialog. A missing confirmName fails closed: the action is
+      // never submitted without the exact phrase the server expects.
+      const requestConfirm = async (spec) => {
+        if (!api || !spec) return
+        setError('')
+        try {
+          const preview = await api('preview', { tool: spec.tool, action: spec.action, args: spec.args })
+          const expected = preview && preview.confirm ? String(preview.confirm.confirmName || '') : ''
+          if (!expected) {
+            setError(t('预览没有返回确认名，操作已取消'))
+            return
+          }
+          setConfirmFlow({
+            preview,
+            expectedName: expected,
+            title: spec.title || '',
+            note: spec.note || '',
+            onConfirm: spec.onConfirm,
+          })
+        } catch (failure) {
+          setError(failure instanceof Error ? failure.message : String(failure))
+        }
+      }
+
       const loadRepos = () => run('repos', async () => {
         const data = await api('repos', { q: repoQuery })
         setRepos(data.items || [])
@@ -1874,6 +2098,7 @@ window.__ModuleLoader__.load({
         })
       }
 
+    // [client-src/50-console-actions.js] — assembled into client.js by scripts/build-client.mjs
       // The nonce comes from the same panel read that listed the proposal
       // (0004 §6.3 step 3), so approving here needs nothing the page does not
       // already hold. A proposal whose nonce is gone — created before a restart,
@@ -1923,10 +2148,25 @@ window.__ModuleLoader__.load({
         })
       }
 
-      const toggleIssue = (item) => {        const ref = repoRef()
+      const toggleIssue = (item) => {
+        const ref = repoRef()
         if (!ref) return
+        if (item.state === 'open') {
+          const args = { ...ref, number: item.number, state: 'closed' }
+          void requestConfirm({
+            tool: 'gh_issues',
+            action: 'update',
+            args,
+            onConfirm: (confirmName) =>
+              runChecked('issue', async () => {
+                await confirmedWrite(api, 'issue/update', args, confirmName)
+                loadInbox()
+              }),
+          })
+          return
+        }
         void run('issue', async () => {
-          await api('issue/update', { ...ref, number: item.number, state: item.state === 'open' ? 'closed' : 'open' })
+          await api('issue/update', { ...ref, number: item.number, state: 'open' })
           loadInbox()
         })
       }
@@ -1977,28 +2217,42 @@ window.__ModuleLoader__.load({
           setError(t('还需要一个仓库名（默认取 package.json 的名字）'))
           return
         }
-        void run('publish', async () => {
-          const started = await api('publish/run', {
-            dir: publishDir,
-            owner,
-            repo,
-            branch: publishBranch.trim() || undefined,
-            notes: publishNotes.trim() || undefined,
-          })
-          setView('settings')
-          setSub('publish')
-          for (let attempt = 0; attempt < 120; attempt++) {
-            const next = await api('publish/job', { jobId: started.jobId })
-            setJob(next)
-            if (next.preflight && next.preflight.package) {
-              setProbeName((current) => current || next.preflight.package.name)
-              setProbeVersion((current) => current || next.preflight.package.version)
-            }
-            if (next.finishedAt) return next
-            await new Promise((resolve) => setTimeout(resolve, 1000))
-          }
-          setError(t('发布轮询超过 120 秒仍未结束：任务仍在 Host 侧运行，可稍后重新发布同一版本（已完成步骤会跳过）'))
-          return undefined
+        const args = {
+          dir: publishDir,
+          owner,
+          repo,
+          branch: publishBranch.trim() || undefined,
+          notes: publishNotes.trim() || undefined,
+        }
+        void requestConfirm({
+          tool: 'plugin_publish',
+          action: 'publish',
+          args,
+          onConfirm: async (confirmName) => {
+            const started = await runChecked('publish', async () => {
+              const result = await confirmedWrite(api, 'publish/run', args, confirmName)
+              setView('settings')
+              setSub('publish')
+              return result
+            })
+            // The write was accepted: the dialog closes, and polling continues in
+            // the background exactly as before (so a transient poll error cannot
+            // tempt the user into submitting the publish a second time).
+            void run('publish', async () => {
+              for (let attempt = 0; attempt < 120; attempt++) {
+                const next = await api('publish/job', { jobId: started.jobId })
+                setJob(next)
+                if (next.preflight && next.preflight.package) {
+                  setProbeName((current) => current || next.preflight.package.name)
+                  setProbeVersion((current) => current || next.preflight.package.version)
+                }
+                if (next.finishedAt) return next
+                await new Promise((resolve) => setTimeout(resolve, 1000))
+              }
+              setError(t('发布轮询超过 120 秒仍未结束：任务仍在 Host 侧运行，可稍后重新发布同一版本（已完成步骤会跳过）'))
+              return undefined
+            })
+          },
         })
       }
 
@@ -2018,16 +2272,27 @@ window.__ModuleLoader__.load({
           setError(t('先完成第 2 步并填好仓库名'))
           return
         }
-        void run('npm', async () => {
-          const prepared = await api('npm/prepare', { dir: publishDir, owner, repo })
-          const ok =
-            typeof window === 'undefined' ||
-            window.confirm(tf(t('会在 {0}/{1} 里写入 {2}，然后触发一次 npm 发布（{3}）。继续？'), owner, repo, prepared.path, prepared.package))
-          if (!ok) return prepared
-          const dispatched = await api('npm/dispatch', { owner, repo })
-          setNpmRun(dispatched.run)
-          return dispatched
-        })
+        void (async () => {
+          let prepared
+          try {
+            prepared = await runChecked('npm', () => api('npm/prepare', { dir: publishDir, owner, repo }))
+          } catch {
+            return
+          }
+          const args = { owner, repo }
+          void requestConfirm({
+            tool: 'plugin_release',
+            action: 'npm_publish',
+            args,
+            note: tf(t('会在 {0}/{1} 里写入 {2}，然后触发一次 npm 发布（{3}）。继续？'), owner, repo, prepared.path, prepared.package),
+            onConfirm: (confirmName) =>
+              runChecked('npm', async () => {
+                const dispatched = await confirmedWrite(api, 'npm/dispatch', args, confirmName)
+                setNpmRun(dispatched.run)
+                return dispatched
+              }),
+          })
+        })()
       }
 
       const loadNpmState = () => {
@@ -2066,16 +2331,24 @@ window.__ModuleLoader__.load({
         })
       }
 
-      const makeReleaseAsset = () => {        const owner = targetOwner
+      const makeReleaseAsset = () => {
+        const owner = targetOwner
         const repo = String(repoTarget).trim()
         if (!owner || !repo) {
           setError(t('先完成第 2 步并填好仓库名'))
           return
         }
-        void run('asset', async () => {
-          const result = await api('release/asset', { dir: publishDir, owner, repo })
-          setReleaseAsset(result)
-          return result
+        const args = { dir: publishDir, owner, repo }
+        void requestConfirm({
+          tool: 'plugin_release',
+          action: 'asset',
+          args,
+          onConfirm: (confirmName) =>
+            runChecked('asset', async () => {
+              const result = await confirmedWrite(api, 'release/asset', args, confirmName)
+              setReleaseAsset(result)
+              return result
+            }),
         })
       }
 
@@ -2318,6 +2591,16 @@ window.__ModuleLoader__.load({
         }),
         palette ? h(Palette, { api, onClose: () => setPalette(false), onPick: pickCommand, intent: paletteIntent }) : null,
         help ? h(ShortcutHelp, { onClose: () => setHelp(false) }) : null,
+        confirmFlow
+          ? h(DestructiveConfirmDialog, {
+              preview: confirmFlow.preview,
+              expectedName: confirmFlow.expectedName,
+              title: confirmFlow.title,
+              note: confirmFlow.note,
+              onCancel: () => setConfirmFlow(null),
+              onConfirm: confirmFlow.onConfirm,
+            })
+          : null,
         error ? h('div', { style: S.error }, error) : null,
         installationStale
           ? h('div', { style: S.warn },
@@ -2396,6 +2679,7 @@ window.__ModuleLoader__.load({
               { overview: t('总览'), repos: t('仓库'), inbox: t('收件箱'), activity: t('动态'), settings: t('设置') }[key]),
           ),
         ),
+    // [client-src/60-console-views-a.js] — assembled into client.js by scripts/build-client.mjs
         view === 'settings'
           ? h('div', { style: S.tabs, role: 'tablist' },
             ['conn', 'approve', 'publish', 'audit'].map((key) =>
@@ -2758,6 +3042,7 @@ window.__ModuleLoader__.load({
                 api,
                 repo: selectedRepo || targetRepoFull(),
                 onOpenConnection: () => { setView('settings'); setSub('conn') },
+                requestConfirm,
               })
               : null,
             repoTab === 'files'
@@ -2950,6 +3235,7 @@ window.__ModuleLoader__.load({
           )
           : null,
 
+    // [client-src/70-console-views-b.js] — assembled into client.js by scripts/build-client.mjs
         view === 'inbox'
           ? h('div', null,
             h('div', { style: { display: 'flex', gap: 8, marginBottom: 10, flexWrap: 'wrap' } },
@@ -3102,11 +3388,19 @@ window.__ModuleLoader__.load({
                     style: S.danger,
                     disabled: busy === 'merge',
                     onClick: () => {
-                      if (!window.confirm(tf(t('合并 #{0}（squash）？'), pullDetail.number))) return
-                      void run('merge', async () => {
-                        const ref = repoRef()
-                        await api('pull/merge', { ...ref, number: pullDetail.number, method: 'squash', confirm: true })
-                        await openPull(pullDetail.number)
+                      const ref = repoRef()
+                      if (!ref) return
+                      const args = { ...ref, number: pullDetail.number, method: 'squash' }
+                      void requestConfirm({
+                        tool: 'gh_pulls',
+                        action: 'merge',
+                        args,
+                        title: tf(t('合并 #{0}（squash）？'), pullDetail.number),
+                        onConfirm: (confirmName) =>
+                          runChecked('merge', async () => {
+                            await confirmedWrite(api, 'pull/merge', args, confirmName)
+                            await openPull(pullDetail.number)
+                          }),
                       })
                     },
                   }, t('合并（squash）')),
@@ -3412,6 +3706,7 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // [client-src/80-page-apply.js] — assembled into client.js by scripts/build-client.mjs
     const Page = () => h('div', { style: S.page }, h(Console))
 
     function SidebarIcon() {

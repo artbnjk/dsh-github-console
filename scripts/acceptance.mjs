@@ -737,7 +737,7 @@ async function checkA12() {
 
   const { createApprovalGate } = await import(pathToFileURL(path.join(root, 'lib', 'approval.mjs')).href)
   const seam = createApprovalGate({ get: (name) => (name === 'approval' ? { request: async () => 'allowed-once' } : null) })
-  const mergeArgs = { owner: 'me', name: 'plugin', number: 4, confirm: true }
+  const mergeArgs = { owner: 'me', name: 'plugin', number: 4, confirm: true, confirmName: 'me/plugin' }
   // 0002: the surface is registered under the target spelling, so the live
   // assertions use `tool` + `action`. The legacy names are still judged by the
   // table (test/destructive.test.mjs proves both spellings reach the same row),
@@ -826,6 +826,14 @@ async function checkA12() {
   }
   if (seam.decide({ name: 'gh_releases', arguments: { action: 'create', tag: 'v1', confirm: true } }).kind !== 'ask') {
     return fail('gh_releases#create is a net-new A row and must ask')
+  }
+  // F1: an A row without the confirmation name must not open a card; the tool
+  // entry rejects it before any request, and preview never asks.
+  if (seam.decide({ name: 'gh_pulls', arguments: { owner: 'me', name: 'plugin', number: 4, confirm: true, action: 'merge' } }).kind !== 'allow') {
+    return fail('gh_pulls#merge asks without confirmName')
+  }
+  if (seam.decide({ name: 'gh_pulls', arguments: { owner: 'me', name: 'plugin', number: 4, confirm: true, confirmName: 'me/plugin', action: 'merge', preview: true } }).kind !== 'allow') {
+    return fail('a preview reached the approval seam')
   }
 
   const index = read('index.js')
@@ -1189,6 +1197,13 @@ async function checkA15() {
     if (!judged) return fail(`UNDOABLE row ${row.id} is not in JUDGEMENT_TABLE`)
     if (judged.level !== 'A') return fail(`UNDOABLE row ${row.id} is level ${judged.level}, but only A-level rows become proposals`)
   }
+  // F1 (0010 §1): every A row carries preview, confirmPhrase, undo and undoHint,
+  // and the ask rows remain a subset of the confirm rows (all A rows need confirm).
+  const aRows = destructive.JUDGEMENT_TABLE.filter((row) => row.level === 'A')
+  for (const row of aRows) {
+    if (!row.preview || !row.confirmPhrase || !row.undo || !row.undoHint) return fail(`A row ${row.id} is missing an F1 capability field`)
+    if (!['full', 'partial', 'manual', 'none'].includes(row.undo)) return fail(`A row ${row.id} has unknown undo=${row.undo}`)
+  }
 
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dgc-a15-')), 'proposals.ndjson')
   const spec = { tool: 'gh_issues', action: 'update', args: { owner: 'me', name: 'plugin', number: 7, state: 'closed' }, intent: { reason: '', displayReason: '' } }
@@ -1231,7 +1246,7 @@ async function checkA15() {
   }
   if (retried !== 'UNDO_RESULT_UNKNOWN') return fail(`an unknown undo answered ${retried || 'success'} instead of refusing to re-send`)
 
-  return pass(`undoable=${proposals.UNDOABLE.length}/2 A-level unknown=refused notUndoable=false`)
+  return pass(`undoable=${proposals.UNDOABLE.length}/2 A-level capability=${aRows.length}/${aRows.length} unknown=refused notUndoable=false`)
 }
 
 /* ---------------- registry ---------------- */

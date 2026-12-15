@@ -282,7 +282,7 @@ export function encodeDelta(base, operations) {
  * `body` is the *resolved* content, which is what the test then expects the
  * reader to produce; the sha in the index is computed from it.
  */
-export function writePack(gitDir, specs) {
+export function writePack(gitDir, specs, options = {}) {
   const packDir = path.join(gitDir, 'objects', 'pack')
   fs.mkdirSync(packDir, { recursive: true })
   const header = Buffer.alloc(12)
@@ -336,19 +336,34 @@ export function writePack(gitDir, specs) {
   const name = `pack-${sha1(pack).slice(0, 8)}`
   fs.writeFileSync(path.join(packDir, `${name}.pack`), pack)
   const sorted = rows.slice().sort((left, right) => (left.sha < right.sha ? -1 : 1))
-  const idxHeader = Buffer.alloc(8)
-  idxHeader[0] = 0xff
-  idxHeader.write('tOc', 1, 'latin1')
-  idxHeader.writeUInt32BE(2, 4)
   const fanout = Buffer.alloc(1024)
   for (let i = 0; i < 256; i += 1) {
     fanout.writeUInt32BE(sorted.filter((row) => parseInt(row.sha.slice(0, 2), 16) <= i).length, i * 4)
   }
-  const shas = Buffer.concat(sorted.map((row) => Buffer.from(row.sha, 'hex')))
-  const crcs = Buffer.alloc(sorted.length * 4)
-  const offsetTable = Buffer.alloc(sorted.length * 4)
-  for (const [index, row] of sorted.entries()) offsetTable.writeUInt32BE(row.offset, index * 4)
-  const idxBody = Buffer.concat([idxHeader, fanout, shas, crcs, offsetTable, Buffer.from(sha1(pack), 'hex')])
+  const packTrailer = Buffer.from(sha1(pack), 'hex')
+  let idxBody
+  if (options.idxVersion === 1) {
+    // F3-3: classic v1 .idx — no magic/version header, 256-entry fanout, then
+    // 24-byte (offset u32, sha 20) entries in sha order, then pack + idx sha1.
+    const entries = []
+    for (const row of sorted) {
+      const one = Buffer.alloc(24)
+      one.writeUInt32BE(row.offset, 0)
+      one.write(row.sha, 4, 'hex')
+      entries.push(one)
+    }
+    idxBody = Buffer.concat([fanout, ...entries, packTrailer])
+  } else {
+    const idxHeader = Buffer.alloc(8)
+    idxHeader[0] = 0xff
+    idxHeader.write('tOc', 1, 'latin1')
+    idxHeader.writeUInt32BE(2, 4)
+    const shas = Buffer.concat(sorted.map((row) => Buffer.from(row.sha, 'hex')))
+    const crcs = Buffer.alloc(sorted.length * 4)
+    const offsetTable = Buffer.alloc(sorted.length * 4)
+    for (const [index, row] of sorted.entries()) offsetTable.writeUInt32BE(row.offset, index * 4)
+    idxBody = Buffer.concat([idxHeader, fanout, shas, crcs, offsetTable, packTrailer])
+  }
   fs.writeFileSync(path.join(packDir, `${name}.idx`), Buffer.concat([idxBody, Buffer.from(sha1(idxBody), 'hex')]))
-  return { pack: path.join(packDir, `${name}.pack`), shas: rows.map((row) => row.sha) }
+  return { pack: path.join(packDir, `${name}.pack`), shas: rows.map((row) => row.sha), idxVersion: options.idxVersion === 1 ? 1 : 2 }
 }

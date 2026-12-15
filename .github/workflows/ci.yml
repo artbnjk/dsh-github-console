@@ -23,10 +23,12 @@ jobs:
         run: node scripts/check-i18n.mjs
       - name: Version discipline
         run: node scripts/check-release.mjs
+      - name: Invariant gates
+        run: node scripts/gates.mjs
       - name: Unit tests
         # scripts.test lists every test file; never hard-code the list here.
         run: npm test
-      - name: Acceptance (A01..A13)
+      - name: Acceptance (A01..A15)
         # Runs its own `node --test` (TAP to a temp file, throw-away DSH_HOME), so it
         # needs no extra setup and no GitHub credential.
         run: node scripts/acceptance.mjs

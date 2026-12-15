@@ -39,7 +39,7 @@ useTempAuditHome()
 
 const REPO = '/repos/me/plugin'
 const SNAPSHOT = path.join(import.meta.dirname, 'fixtures', 'tools.snapshot.json')
-const mergeArgs = (number = 7) => ({ action: 'merge', owner: 'me', name: 'plugin', number, confirm: true, method: 'squash' })
+const mergeArgs = (number = 7) => ({ action: 'merge', owner: 'me', name: 'plugin', number, confirm: true, confirmName: 'me/plugin', method: 'squash' })
 
 /** The tool surface as the running module registers it (D-03 snapshot). */
 function registeredTools() {
@@ -120,24 +120,32 @@ test('the pre-execute gate asks the host for a destructive call and allows the r
   // The action inside one tool decides: the same name reads without a card.
   assert.equal(gate.decide({ name: 'gh_pulls', arguments: { action: 'list', owner: 'me', name: 'plugin' } }).kind, 'allow')
   assert.equal(gate.decide({ name: 'gh_pulls', arguments: { action: 'detail', owner: 'me', name: 'plugin', number: 7 } }).kind, 'allow')
-  // gh_batch: only a confirmed run is a real execution.
-  assert.equal(gate.decide({ name: 'gh_batch', arguments: { op: 'close', targets: [{ owner: 'me', name: 'p' }], confirm: true } }).kind, 'ask')
+  // F1 (0010 §3): without the expected confirmName the gate defers to the tool
+  // entry (which rejects before any request), so no approval card is opened.
+  assert.equal(gate.decide({ name: 'gh_pulls', arguments: { ...mergeArgs(7), confirmName: '' } }).kind, 'allow')
+  // gh_batch: only a confirmed run with the target phrase is a real execution.
+  assert.equal(gate.decide({ name: 'gh_batch', arguments: { op: 'close', targets: [{ owner: 'me', name: 'p' }], confirm: true, confirmName: 'me/p' } }).kind, 'ask')
+  assert.equal(gate.decide({ name: 'gh_batch', arguments: { op: 'close', targets: [{ owner: 'me', name: 'p' }], confirm: true } }).kind, 'allow')
   assert.equal(gate.decide({ name: 'gh_batch', arguments: { op: 'close', targets: [] } }).kind, 'allow')
-  // gh_issues#update: closing asks; reopening and a label edit are C rows.
-  assert.equal(gate.decide({ name: 'gh_issues', arguments: { action: 'update', owner: 'me', name: 'plugin', number: 1, state: 'closed' } }).kind, 'ask')
+  // gh_issues#update: closing asks with confirmName; reopening and a label edit are C rows.
+  assert.equal(gate.decide({ name: 'gh_issues', arguments: { action: 'update', owner: 'me', name: 'plugin', number: 1, state: 'closed', confirmName: 'me/plugin' } }).kind, 'ask')
   assert.equal(gate.decide({ name: 'gh_issues', arguments: { action: 'update', owner: 'me', name: 'plugin', number: 1, state: 'open' } }).kind, 'allow')
   assert.equal(gate.decide({ name: 'gh_issues', arguments: { action: 'update', owner: 'me', name: 'plugin', number: 1, labels: ['bug'] } }).kind, 'allow')
-  // 0003 §1.14: the two new A rows ask on a real run and stay quiet on a dry run.
-  assert.equal(gate.decide({ name: 'gh_projects', arguments: { action: 'remove', owner: 'me', name: 'plugin', project: 4, itemId: 'PVTI_x', confirm: true } }).kind, 'ask')
+  // 0003 §1.14: the two new A rows ask on a real run with confirmName and stay quiet otherwise.
+  assert.equal(gate.decide({ name: 'gh_projects', arguments: { action: 'remove', owner: 'me', name: 'plugin', project: 4, itemId: 'PVTI_x', confirm: true, confirmName: 'me/plugin' } }).kind, 'ask')
   assert.equal(gate.decide({ name: 'gh_projects', arguments: { action: 'remove', owner: 'me', name: 'plugin', project: 4, itemId: 'PVTI_x' } }).kind, 'allow')
-  assert.equal(gate.decide({ name: 'gh_discussions', arguments: { action: 'delete', owner: 'me', name: 'plugin', number: 9, confirm: true } }).kind, 'ask')
+  assert.equal(gate.decide({ name: 'gh_discussions', arguments: { action: 'delete', owner: 'me', name: 'plugin', number: 9, confirm: true, confirmName: 'me/plugin' } }).kind, 'ask')
   // ...while the appended / read-back halves of the same two tools do not.
   assert.equal(gate.decide({ name: 'gh_projects', arguments: { action: 'add', owner: 'me', name: 'plugin', project: 4, content: { number: 1 } } }).kind, 'allow')
   assert.equal(gate.decide({ name: 'gh_projects', arguments: { action: 'set-field', owner: 'me', name: 'plugin', project: 4, itemId: 'PVTI_x', field: 'Status', value: { text: 'x' } } }).kind, 'allow')
   assert.equal(gate.decide({ name: 'gh_discussions', arguments: { action: 'create', owner: 'me', name: 'plugin', title: 't' } }).kind, 'allow')
-  // The plugin tools ask when they are confirmed.
-  assert.equal(gate.decide({ name: 'plugin_publish', arguments: { action: 'publish', dir: 'x', owner: 'me', repo: 'plugin', confirm: true } }).kind, 'ask')
+  // The plugin tools ask when they are confirmed with the repository phrase.
+  assert.equal(gate.decide({ name: 'plugin_publish', arguments: { action: 'publish', dir: 'x', owner: 'me', repo: 'plugin', confirm: true, confirmName: 'me/plugin' } }).kind, 'ask')
   assert.equal(gate.decide({ name: 'plugin_release', arguments: { action: 'asset', dir: 'x', owner: 'me', repo: 'plugin' } }).kind, 'allow')
+  // F1: a preview never opens an approval card, even with confirm and confirmName.
+  assert.equal(gate.decide({ name: 'gh_pulls', arguments: { ...mergeArgs(7), preview: true } }).kind, 'allow')
+  assert.equal(gate.decide({ name: 'gh_pulls', arguments: { ...mergeArgs(7), dryRun: true } }).kind, 'allow')
+  assert.match(gate.decide({ name: 'gh_pulls', arguments: mergeArgs(7) }).displayReason, /确认名：me\/plugin/)
   // Everything else is not this gate's business: reads, one create and the
   // protected-branch row 0003 §1.2 keeps out of the gate.
   for (const call of [
